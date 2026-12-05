@@ -46,6 +46,13 @@ USB HDMI 캡처보드를 통해 다른 기기의 화면과 소리를 Mac에서 �
 
 ## 업데이트 내역
 
+### v1.5.1 (2026-12-05)
+
+- **로그인 시 앱 자동 실행 옵션 추가**: macOS 기본 로그인 항목(`SMAppService`) 및 `LaunchAgents` 폴백을 지원해 재부팅/로그인 직후 자동으로 앱 실행 가능
+- **자동 모드 전환 및 카운트다운 추가**: 실행 시 설정한 대기 시간(즉시 / 3초 / 5초 / 10초 / 15초) 후 자동으로 송신 모드(화면·소리 공유 자동 시작) 또는 수신 모드로 전환 (모드 선택 화면에서 `[지금 시작]` / `[취소]` 가능)
+- **송신 모드 설정 기억 및 부팅 직후 자동 재시도**: 마지막으로 선택한 디스플레이, 화질 프리셋, 소리 공유 여부를 기억하고, 부팅 직후 Wi-Fi/디스플레이 초기화가 완료될 때까지 자동 재시도 후 공유 시작
+- **수신 모드 주변 Wi-Fi 송신 Mac 자동 연결 및 재연결**: 수신 모드에서 활성 입력이 없을 때 같은 Wi-Fi 송신 Mac을 자동 연결하고, 연결이 끊어지면 재연결 대기 및 자동 복구
+
 ### v1.5.0 (2026-12-05)
 
 - **Mac ↔ Mac Wi-Fi 실시간 화면·소리 공유 기능 추가**: `ScreenCaptureKit` 화면+시스템 오디오(48kHz 스테레오) 캡처, `VideoToolbox` 하드웨어 H.264 저지연 인코딩/디코딩, Bonjour(`_ieum-cast._tcp`) 자동 탐색 및 LAN IPv4 직접 연결
@@ -126,8 +133,8 @@ USB HDMI 캡처보드를 통해 다른 기기의 화면과 소리를 Mac에서 �
 ## 설치
 
 1. GitHub Releases에서 사용하는 Mac CPU에 맞는 DMG 파일 다운로드:
-   - Apple Silicon (M1/M2/M3/M4 등): `ieum-v1.5.0-macOS-ARM.dmg`
-   - Intel CPU: `ieum-v1.5.0-macOS-intel.dmg`
+   - Apple Silicon (M1/M2/M3/M4 등): `ieum-v1.5.1-macOS-ARM.dmg`
+   - Intel CPU: `ieum-v1.5.1-macOS-intel.dmg`
 2. DMG 파일 열기
 3. `이음.app`을 `Applications` 폴더로 드래그
 4. `Applications` 폴더에서 `이음` 실행
@@ -184,6 +191,13 @@ Use it to display HDMI devices such as a Mac mini, game console, or Windows PC d
 - Donation support (KakaoBank / PayPal)
 
 ## Changelog
+
+### v1.5.1 (2026-12-05)
+
+- **Launch at Login Option**: Added auto-launch on login using `SMAppService` with automatic `LaunchAgents` fallback
+- **Auto Mode Switching & Countdown**: Automatically switches to Sender Mode (auto-starting screen & audio sharing) or Receiver Mode after a configurable delay (Immediate / 3s / 5s / 10s / 15s), with Start Now and Cancel controls
+- **Sender Preferences & Boot Retry**: Remembers the last selected display, quality preset, and audio sharing option, and automatically retries if Wi-Fi or display initialization is still in progress after boot
+- **Receiver Wi-Fi Auto-Connect & Auto-Reconnect**: Automatically connects to nearby Wi-Fi sender Macs (preferring the last connected host) and automatically reconnects if the sender restarts or drops
 
 ### v1.5.0 (2026-12-05)
 
@@ -265,8 +279,8 @@ Use it to display HDMI devices such as a Mac mini, game console, or Windows PC d
 ## Installation
 
 1. Download the DMG corresponding to your Mac CPU from GitHub Releases:
-   - Apple Silicon (M1/M2/M3/M4, etc.): `ieum-v1.5.0-macOS-ARM.dmg`
-   - Intel CPU: `ieum-v1.5.0-macOS-intel.dmg`
+   - Apple Silicon (M1/M2/M3/M4, etc.): `ieum-v1.5.1-macOS-ARM.dmg`
+   - Intel CPU: `ieum-v1.5.1-macOS-intel.dmg`
 2. Open the DMG file.
 3. Drag `이음.app` into the `Applications` folder.
 4. Launch `이음` from `Applications`.

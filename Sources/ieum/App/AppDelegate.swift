@@ -45,6 +45,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
     private var wifiVideoHeight: Int32 = 0
     private var appMode: AppMode = .modeSelection
     private var didCheckReceiverPermissions = false
+    private var autoStartTimer: Timer?
+    private var autoStartRemainingSeconds: Int = 0
+    private var pendingAutoStartMode: AutoStartMode = .none
+    private var wifiReconnectTimer: Timer?
     private var assetWriter: AVAssetWriter?
     private var assetWriterInput: AVAssetWriterInput?             // 비디오 트랙
     private var assetWriterAudioInput: AVAssetWriterInput?        // 오디오 트랙
@@ -98,6 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
         configureWiFiBrowser()
         previewView.updateColorAdjustment(currentColorAdjustment)
         switchMode(to: .modeSelection)
+        scheduleAutoStartIfNeeded()
         checkForUpdates()
         observeDeviceConnections()
     }
@@ -255,6 +260,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
             return
         }
 
+        if AutoStartSettings.shared.autoConnectWiFiReceiver,
+           !session.isRunning,
+           !wifiPeers.isEmpty {
+            let preferredName = AutoStartSettings.shared.lastWiFiPeerName
+            let targetPeer = wifiPeers.first(where: { $0.name == preferredName }) ?? wifiPeers.first
+            if let targetPeer,
+               let idx = receiverSources.firstIndex(where: {
+                   if case .wifi(let peer) = $0 { return peer.id == targetPeer.id }
+                   return false
+               }) {
+                devicePopup.selectItem(at: idx + 1)
+                placeholderView.isHidden = true
+                startSelectedReceiverSource()
+                return
+            }
+        }
+
         if receiverSources.count == 1 {
             devicePopup.selectItem(at: 1)
             placeholderView.isHidden = true
@@ -305,15 +327,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
         wifiSenderView.onShowModeSelection = { [weak self] in
             self?.switchMode(to: .modeSelection)
         }
+        wifiSenderView.onAutomationSettingsChanged = { [weak self] in
+            self?.modeSelectionView.reloadSettingsUI()
+        }
         contentView.addSubview(wifiSenderView)
 
         modeSelectionView.translatesAutoresizingMaskIntoConstraints = false
         modeSelectionView.isHidden = false
         modeSelectionView.onSelectReceiver = { [weak self] in
+            self?.cancelAutoStartTimer()
             self?.switchMode(to: .receiver)
         }
         modeSelectionView.onSelectSender = { [weak self] in
+            self?.cancelAutoStartTimer()
             self?.switchMode(to: .sender)
+        }
+        modeSelectionView.onCancelAutoStart = { [weak self] in
+            self?.cancelAutoStartTimer()
+        }
+        modeSelectionView.onStartAutoStartNow = { [weak self] in
+            guard let self else { return }
+            let mode = self.pendingAutoStartMode
+            self.cancelAutoStartTimer()
+            self.executeAutoStart(mode: mode)
+        }
+        modeSelectionView.onSettingsChanged = { [weak self] in
+            self?.wifiSenderView.reloadSettingsUI()
         }
         contentView.addSubview(modeSelectionView)
 
@@ -353,8 +392,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
         }
     }
 
-    private func switchMode(to mode: AppMode) {
+    private func scheduleAutoStartIfNeeded() {
+        let mode = AutoStartSettings.shared.autoStartMode
+        guard mode != .none else { return }
+
+        let delay = AutoStartSettings.shared.autoStartDelaySeconds
+        if delay <= 0 {
+            executeAutoStart(mode: mode)
+            return
+        }
+
+        cancelAutoStartTimer()
+        pendingAutoStartMode = mode
+        autoStartRemainingSeconds = delay
+        modeSelectionView.showCountdown(mode: mode, remainingSeconds: autoStartRemainingSeconds)
+
+        autoStartTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.autoStartRemainingSeconds -= 1
+            if self.autoStartRemainingSeconds <= 0 {
+                let targetMode = self.pendingAutoStartMode
+                self.cancelAutoStartTimer()
+                self.executeAutoStart(mode: targetMode)
+            } else {
+                self.modeSelectionView.showCountdown(mode: self.pendingAutoStartMode, remainingSeconds: self.autoStartRemainingSeconds)
+            }
+        }
+    }
+
+    private func executeAutoStart(mode: AutoStartMode) {
+        switch mode {
+        case .sender:
+            switchMode(to: .sender, autoStartSender: true)
+        case .receiver:
+            switchMode(to: .receiver)
+        case .none:
+            break
+        }
+    }
+
+    private func cancelAutoStartTimer() {
+        autoStartTimer?.invalidate()
+        autoStartTimer = nil
+        pendingAutoStartMode = .none
+        autoStartRemainingSeconds = 0
+        modeSelectionView.hideCountdown()
+    }
+
+    private func switchMode(to mode: AppMode, autoStartSender: Bool = false) {
+        if mode != .modeSelection {
+            cancelAutoStartTimer()
+        }
+
         if appMode == .receiver && mode != .receiver {
+            stopWiFiReconnectTimer()
             stopRecordingIfNeeded()
             disconnectWiFiPeer()
             stopUSBCapture()
@@ -401,6 +492,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
         case .modeSelection:
             placeholderView.isHidden = true
             modeSwitchButton.isHidden = true
+            modeSelectionView.reloadSettingsUI()
             window.title = "이음(ieum)"
         case .receiver:
             modeSwitchButton.isHidden = false
@@ -418,7 +510,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
             modeSwitchButton.isHidden = false
             modeSwitchButton.toolTip = "모드 선택 화면 (Cmd+Shift+M)"
             window.title = "이음(ieum) — 송신 모드"
-            wifiSenderView.refreshDisplays()
+            wifiSenderView.reloadSettingsUI()
+            wifiSenderView.refreshDisplays(autoStart: autoStartSender)
         }
     }
 
@@ -838,6 +931,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
     }
 
     @objc private func quitApp() {
+        cancelAutoStartTimer()
+        stopWiFiReconnectTimer()
         stopRecordingIfNeeded()
         audioMonitor.stop()
         wifiReceiver?.disconnect()
@@ -1123,6 +1218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
 
         switch receiverSources[sourceIndex] {
         case .usb(let device):
+            stopWiFiReconnectTimer()
             disconnectWiFiPeer()
             previewView.setWiFiMode(false)
             presetPopup.isEnabled = true
@@ -1155,9 +1251,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
     }
 
     private func connectWiFiPeer(_ peer: WiFiCastPeer) {
+        stopWiFiReconnectTimer()
         disconnectWiFiPeer()
 
         activeWiFiPeer = peer
+        AutoStartSettings.shared.lastWiFiPeerName = peer.name
         wifiVideoWidth = 0
         wifiVideoHeight = 0
 
@@ -1196,12 +1294,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
             self.disconnectWiFiPeer()
             self.placeholderView.isHidden = false
             self.placeholderView.reload()
-            self.statusLabel.stringValue = reason ?? "Wi-Fi 연결 종료"
-            self.reloadReceiverPopup()
+            if self.appMode == .receiver && AutoStartSettings.shared.autoConnectWiFiReceiver {
+                self.statusLabel.stringValue = "Wi-Fi 송신 Mac 재연결 대기 중..."
+                self.reloadReceiverPopup()
+                self.startWiFiReconnectTimer()
+            } else {
+                self.statusLabel.stringValue = reason ?? "Wi-Fi 연결 종료"
+                self.reloadReceiverPopup()
+            }
         }
 
         wifiReceiver = receiver
         receiver.connect(to: peer)
+    }
+
+    private func startWiFiReconnectTimer() {
+        stopWiFiReconnectTimer()
+        wifiReconnectTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
+            guard let self,
+                  self.appMode == .receiver,
+                  self.activeWiFiPeer == nil,
+                  !self.session.isRunning,
+                  AutoStartSettings.shared.autoConnectWiFiReceiver else {
+                self?.stopWiFiReconnectTimer()
+                return
+            }
+            if !self.wifiPeers.isEmpty {
+                self.reloadReceiverPopup()
+            }
+        }
+    }
+
+    private func stopWiFiReconnectTimer() {
+        wifiReconnectTimer?.invalidate()
+        wifiReconnectTimer = nil
     }
 
     private func disconnectWiFiPeer() {
