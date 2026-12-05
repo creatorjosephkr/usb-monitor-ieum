@@ -1,0 +1,11 @@
+.build/
+.DS_Store
+**/.DS_Store
+.vscode/
+swiftly.pkg
+build/arm64/
+build/intel/
+build/*.dmg
+build/dmg/
+build/generated.iconset/
+build/icon.tiff
