@@ -5,6 +5,17 @@ import CoreAudio
 import CoreImage
 import WebKit
 
+private enum AppMode {
+    case modeSelection
+    case receiver
+    case sender
+}
+
+private enum ReceiverSource {
+    case usb(AVCaptureDevice)
+    case wifi(WiFiCastPeer)
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate,
     AVCaptureVideoDataOutputSampleBufferDelegate,
     AVCaptureAudioDataOutputSampleBufferDelegate {
@@ -17,6 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
     private var currentInput: AVCaptureDeviceInput?
     private var latestPixelBuffer: CVPixelBuffer?
     private var devices: [AVCaptureDevice] = []
+    private var wifiPeers: [WiFiCastPeer] = []
+    private var receiverSources: [ReceiverSource] = []
     private var audioDevices: [CoreAudioInputDevice] = []
     private var selectedAudioDeviceID: String?
     private var lastSavedDirectory: URL?
@@ -24,6 +37,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
     private let audioDataOutput = AVCaptureAudioDataOutput()      // AVCapture 오디오 캡처
     private let audioDataQueue = DispatchQueue(label: "ieum.audio-data-output")
     private let audioMonitor = CoreAudioMonitor()
+    private let wifiBrowser = WiFiCastBrowser()
+    private var wifiReceiver: WiFiCastReceiver?
+    private let wifiAudioPlayer = WiFiAudioPlayer()
+    private var activeWiFiPeer: WiFiCastPeer?
+    private var wifiVideoWidth: Int32 = 0
+    private var wifiVideoHeight: Int32 = 0
+    private var appMode: AppMode = .modeSelection
+    private var didCheckReceiverPermissions = false
     private var assetWriter: AVAssetWriter?
     private var assetWriterInput: AVAssetWriterInput?             // 비디오 트랙
     private var assetWriterAudioInput: AVAssetWriterInput?        // 오디오 트랙
@@ -48,6 +69,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
 
     private let previewView = CapturePreviewView(frame: .zero)
     private let placeholderView = WKWebView()               // 캡처보드 미연결 안내 화면
+    private let modeSelectionView = ModeSelectionView(frame: .zero)
+    private let wifiSenderView = WiFiSenderView(frame: .zero)
     private let devicePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let presetPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let statusLabel = NSTextField(labelWithString: "캡처보드를 선택해")
@@ -62,6 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
     private let audioControlButton = NSPopUpButton(frame: .zero, pullsDown: true)
     private let volumeButton = NSButton(image: NSImage.volumeIcon(), target: nil, action: nil)
     private let volumeSlider = NSSlider(value: 5, minValue: 0, maxValue: 10, target: nil, action: nil)
+    private let modeSwitchButton = NSButton(image: NSImage.modeSwitchIcon(), target: nil, action: nil)
     private let sponSeparator = NSBox()
     private let sponButton = NSButton(image: NSImage.sponIcon(), target: nil, action: nil)
     private let quitSeparator = NSBox()
@@ -71,8 +95,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
         setupMainMenu()
         configureWindow()
         configureControls()
+        configureWiFiBrowser()
         previewView.updateColorAdjustment(currentColorAdjustment)
-        checkCameraPermission()
+        switchMode(to: .modeSelection)
         checkForUpdates()
         observeDeviceConnections()
     }
@@ -87,7 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 
-        // 보기(View) 메뉴 - 전체 화면 토글 (Cmd+F)
+        // 보기(View) 메뉴 - 전체 화면 토글 (Cmd+F) 및 모드 전환 (Cmd+Shift+M)
         let viewMenuItem = NSMenuItem()
         let viewMenu = NSMenu(title: "보기")
         let fullScreenItem = NSMenuItem(
@@ -97,6 +122,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
         )
         fullScreenItem.keyEquivalentModifierMask = [.command]
         viewMenu.addItem(fullScreenItem)
+
+        let modeSelectionItem = NSMenuItem(
+            title: "모드 선택 화면",
+            action: #selector(showModeSelectionScreen),
+            keyEquivalent: "m"
+        )
+        modeSelectionItem.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(modeSelectionItem)
+
         viewMenuItem.submenu = viewMenu
         mainMenu.addItem(viewMenuItem)
 
@@ -105,6 +139,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
 
     @objc private func toggleFullScreen() {
         window.toggleFullScreen(nil)
+    }
+
+    @objc private func showModeSelectionScreen() {
+        switchMode(to: .modeSelection)
     }
 
     private func observeDeviceConnections() {
@@ -121,25 +159,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
                   device.hasMediaType(.video),
                   self.isHDMICaptureDevice(device) else { return }
 
-            // 이미 목록에 있으면 무시
             guard !self.devices.contains(where: { $0.uniqueID == device.uniqueID }) else { return }
-
-            // DiscoverySession 없이 장치를 직접 추가
             self.devices.append(device)
 
-            // 팝업이 비어 있으면 플레이스홀더 항목 추가
-            if self.devicePopup.numberOfItems == 0 {
-                self.devicePopup.addItem(withTitle: "캡처보드를 선택하세요")
-                self.devicePopup.item(at: 0)?.isEnabled = false
+            if self.appMode == .receiver {
+                self.hideCaptureFolderButton()
+                self.reloadAudioDevices()
+                self.reloadReceiverPopup()
             }
-            self.devicePopup.addItem(withTitle: device.localizedName)
-
-            let popupIdx = self.devices.count   // devices[n-1] → popup index n (0번 = 플레이스홀더)
-            self.devicePopup.selectItem(at: popupIdx)
-            self.placeholderView.isHidden = true
-            self.hideCaptureFolderButton()
-            self.reloadAudioDevices()
-            self.startSelectedDevice()
         }
 
         // 장치 해제 감지 — DiscoverySession 생성 없이 직접 제거
@@ -153,9 +180,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
                   device.hasMediaType(.video),
                   self.isHDMICaptureDevice(device) else { return }
 
+            let wasActiveUSB = (self.currentInput?.device.uniqueID == device.uniqueID)
             self.devices.removeAll { $0.uniqueID == device.uniqueID }
-            self.stopRecordingIfNeeded()
-            self.rebuildDevicePopup()
+            if wasActiveUSB {
+                self.stopRecordingIfNeeded()
+                self.stopUSBCapture()
+            }
+            if self.appMode == .receiver {
+                self.reloadReceiverPopup()
+            }
         }
     }
 
@@ -172,21 +205,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
         return true
     }
 
-    /// 장치 해제 후 팝업을 DiscoverySession 없이 재구성
-    private func rebuildDevicePopup() {
+    private func reloadReceiverPopup() {
+        receiverSources = devices.map { .usb($0) } + wifiPeers.map { .wifi($0) }
         devicePopup.removeAllItems()
-        if devices.isEmpty {
-            statusLabel.stringValue = "캡처보드를 연결해"
+
+        guard !receiverSources.isEmpty else {
+            if activeWiFiPeer != nil {
+                disconnectWiFiPeer()
+            }
+            devicePopup.addItem(withTitle: "연결 가능한 장치 없음")
+            devicePopup.item(at: 0)?.isEnabled = false
             placeholderView.isHidden = false
             placeholderView.reload()
+            statusLabel.stringValue = "캡처보드 또는 Wi-Fi 송신 대기 중"
             return
         }
-        devicePopup.addItem(withTitle: "캡처보드를 선택하세요")
+
+        devicePopup.addItem(withTitle: "연결할 장치 선택")
         devicePopup.item(at: 0)?.isEnabled = false
-        devicePopup.addItems(withTitles: devices.map(\.localizedName))
-        devicePopup.selectItem(at: 0)
-        placeholderView.isHidden = false
-        statusLabel.stringValue = "캡처보드를 선택해"
+        for source in receiverSources {
+            switch source {
+            case .usb(let device):
+                devicePopup.addItem(withTitle: device.localizedName)
+            case .wifi(let peer):
+                devicePopup.addItem(withTitle: peer.displayTitle)
+            }
+        }
+
+        if let activeWiFiPeer {
+            if let idx = receiverSources.firstIndex(where: {
+                if case .wifi(let peer) = $0 { return peer.id == activeWiFiPeer.id }
+                return false
+            }) {
+                devicePopup.selectItem(at: idx + 1)
+                placeholderView.isHidden = true
+                return
+            } else {
+                disconnectWiFiPeer()
+            }
+        }
+
+        if let currentUSB = currentInput?.device,
+           let idx = receiverSources.firstIndex(where: {
+               if case .usb(let device) = $0 { return device.uniqueID == currentUSB.uniqueID }
+               return false
+           }) {
+            devicePopup.selectItem(at: idx + 1)
+            placeholderView.isHidden = true
+            return
+        }
+
+        if receiverSources.count == 1 {
+            devicePopup.selectItem(at: 1)
+            placeholderView.isHidden = true
+            startSelectedReceiverSource()
+        } else {
+            devicePopup.selectItem(at: 0)
+            placeholderView.isHidden = false
+            statusLabel.stringValue = "캡처보드 또는 Wi-Fi 장치를 선택해"
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -220,6 +297,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
         }
         contentView.addSubview(placeholderView)
 
+        wifiSenderView.translatesAutoresizingMaskIntoConstraints = false
+        wifiSenderView.isHidden = true
+        wifiSenderView.onSwitchToReceiver = { [weak self] in
+            self?.switchMode(to: .receiver)
+        }
+        wifiSenderView.onShowModeSelection = { [weak self] in
+            self?.switchMode(to: .modeSelection)
+        }
+        contentView.addSubview(wifiSenderView)
+
+        modeSelectionView.translatesAutoresizingMaskIntoConstraints = false
+        modeSelectionView.isHidden = false
+        modeSelectionView.onSelectReceiver = { [weak self] in
+            self?.switchMode(to: .receiver)
+        }
+        modeSelectionView.onSelectSender = { [weak self] in
+            self?.switchMode(to: .sender)
+        }
+        contentView.addSubview(modeSelectionView)
+
         NSLayoutConstraint.activate([
             previewView.topAnchor.constraint(equalTo: contentView.topAnchor),
             previewView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
@@ -229,11 +326,100 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
             placeholderView.topAnchor.constraint(equalTo: contentView.topAnchor),
             placeholderView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             placeholderView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            placeholderView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
+            placeholderView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+
+            wifiSenderView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            wifiSenderView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            wifiSenderView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            wifiSenderView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+
+            modeSelectionView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            modeSelectionView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            modeSelectionView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            modeSelectionView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
         ])
 
         configureTitlebarControls()
         window.makeKeyAndOrderFront(nil)
+    }
+
+    private func configureWiFiBrowser() {
+        wifiBrowser.onPeersChanged = { [weak self] peers in
+            guard let self else { return }
+            self.wifiPeers = peers
+            if self.appMode == .receiver {
+                self.reloadReceiverPopup()
+            }
+        }
+    }
+
+    private func switchMode(to mode: AppMode) {
+        if appMode == .receiver && mode != .receiver {
+            stopRecordingIfNeeded()
+            disconnectWiFiPeer()
+            stopUSBCapture()
+            wifiBrowser.stop()
+            wifiPeers = []
+            hideCaptureFolderButton()
+            hideRecordingControls()
+        } else if appMode == .sender && mode != .sender {
+            wifiSenderView.stopSharingIfNeeded()
+        }
+
+        appMode = mode
+
+        let receiverToolbarControls: [NSView] = [
+            captureButton,
+            videoButton,
+            devicePopup,
+            fitButton,
+            fillButton,
+            colorTuneButton,
+            presetPopup,
+            audioControlButton,
+            volumeButton,
+            volumeSlider,
+            statusLabel
+        ]
+
+        let isReceiver = (mode == .receiver)
+        for control in receiverToolbarControls {
+            control.isHidden = !isReceiver
+        }
+        if !isReceiver {
+            captureStatusLabel.isHidden = true
+            openCaptureFolderButton.isHidden = true
+            recordingIndicator.isHidden = true
+            stopRecordingButton.isHidden = true
+        }
+
+        modeSelectionView.isHidden = (mode != .modeSelection)
+        wifiSenderView.isHidden = (mode != .sender)
+        previewView.isHidden = !isReceiver
+
+        switch mode {
+        case .modeSelection:
+            placeholderView.isHidden = true
+            modeSwitchButton.isHidden = true
+            window.title = "이음(ieum)"
+        case .receiver:
+            modeSwitchButton.isHidden = false
+            modeSwitchButton.toolTip = "모드 선택 화면 (Cmd+Shift+M)"
+            window.title = "이음(ieum) — 수신 모드"
+            wifiBrowser.start()
+            if !didCheckReceiverPermissions {
+                didCheckReceiverPermissions = true
+                checkCameraPermission()
+            } else {
+                reloadDevices()
+            }
+        case .sender:
+            placeholderView.isHidden = true
+            modeSwitchButton.isHidden = false
+            modeSwitchButton.toolTip = "모드 선택 화면 (Cmd+Shift+M)"
+            window.title = "이음(ieum) — 송신 모드"
+            wifiSenderView.refreshDisplays()
+        }
     }
 
     private func checkForUpdates() {
@@ -310,6 +496,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
             volumeButton,
             volumeSlider,
             statusLabel,
+            modeSwitchButton,
             sponSeparator,
             sponButton,
             quitSeparator,
@@ -319,7 +506,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
         stackView.alignment = .centerY
         stackView.spacing = 8
         stackView.setCustomSpacing(16, after: videoButton)
-        stackView.setCustomSpacing(18, after: statusLabel)
+        stackView.setCustomSpacing(14, after: statusLabel)
         stackView.setCustomSpacing(8, after: sponSeparator)
         stackView.setCustomSpacing(14, after: quitSeparator)
         stackView.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 8)
@@ -472,6 +659,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
         volumeSlider.allowsTickMarkValuesOnly = false
         volumeSlider.widthAnchor.constraint(equalToConstant: 80).isActive = true
 
+        modeSwitchButton.target = self
+        modeSwitchButton.action = #selector(showModeSelectionScreen)
+        modeSwitchButton.isBordered = false
+        modeSwitchButton.bezelStyle = .shadowlessSquare
+        modeSwitchButton.imagePosition = .imageOnly
+        modeSwitchButton.imageScaling = .scaleProportionallyDown
+        modeSwitchButton.widthAnchor.constraint(equalToConstant: 22).isActive = true
+        modeSwitchButton.heightAnchor.constraint(equalToConstant: 20).isActive = true
+        modeSwitchButton.toolTip = "모드 선택 화면 (Cmd+Shift+M)"
+
         sponButton.target = self
         sponButton.action = #selector(showDonation)
         sponButton.isBordered = false
@@ -525,44 +722,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
     }
 
     private func showPermissionMessage() {
-        statusLabel.stringValue = "카메라 권한 필요: 시스템 설정 > 개인정보 보호 및 보안 > 카메라"
+        devices = []
+        reloadReceiverPopup()
+        if wifiPeers.isEmpty {
+            statusLabel.stringValue = "카메라 권한 필요 (Wi-Fi 수신은 가능)"
+        }
     }
 
     private func reloadDevices() {
-        // 외부 캡처 장치만 탐색 — 내장 카메라/연속성 카메라 제외
-        let discovery = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.externalUnknown],
-            mediaType: .video,
-            position: .unspecified
-        )
-
-        devices = discovery.devices.filter { isHDMICaptureDevice($0) }
-        devicePopup.removeAllItems()
-
-        guard !devices.isEmpty else {
-            statusLabel.stringValue = "캡처보드를 연결해"
-            placeholderView.isHidden = false
-            placeholderView.reload()
-            return
+        if AVCaptureDevice.authorizationStatus(for: .video) == .authorized {
+            // 외부 캡처 장치만 탐색 — 내장 카메라/연속성 카메라 제외
+            let discovery = AVCaptureDevice.DiscoverySession(
+                deviceTypes: [.externalUnknown],
+                mediaType: .video,
+                position: .unspecified
+            )
+            devices = discovery.devices.filter { isHDMICaptureDevice($0) }
+        } else {
+            devices = []
         }
-
-        // 첫 항목: 선택 안내 플레이스홀더
-        devicePopup.addItem(withTitle: "캡처보드를 선택하세요")
-        devicePopup.item(at: 0)?.isEnabled = false
-        devicePopup.addItems(withTitles: devices.map(\.localizedName))
 
         reloadAudioDevices()
-
-        // 캡처보드가 1개면 자동 선택·연결, 2개 이상이면 선택 안내
-        if devices.count == 1 {
-            devicePopup.selectItem(at: 1)
-            placeholderView.isHidden = true
-            startSelectedDevice()
-        } else {
-            devicePopup.selectItem(at: 0)
-            placeholderView.isHidden = false
-            statusLabel.stringValue = "캡처보드를 선택해"
-        }
+        reloadReceiverPopup()
     }
 
     private func reloadAudioDevices() {
@@ -610,35 +791,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
         placeholderView.isHidden = true
         hideCaptureFolderButton()
         stopRecordingIfNeeded()
-        startSelectedDevice()
+        startSelectedReceiverSource()
     }
 
     @objc private func presetSelectionChanged() {
+        guard activeWiFiPeer == nil else { return }
         hideCaptureFolderButton()
         stopRecordingIfNeeded()
-        startSelectedDevice()
+        startSelectedReceiverSource()
     }
 
     @objc private func audioDeviceSelectionChanged() {
+        guard activeWiFiPeer == nil else { return }
         guard let uniqueID = audioControlButton.selectedItem?.representedObject as? String else {
             return
         }
 
         selectedAudioDeviceID = uniqueID
         hideCaptureFolderButton()
-        startSelectedDevice()
+        startSelectedReceiverSource()
     }
 
     @objc private func useFitMode() {
         hideCaptureFolderButton()
-        previewView.previewLayer.videoGravity = .resizeAspect
+        previewView.setVideoGravity(.resizeAspect)
         fitButton.state = .on
         fillButton.state = .off
     }
 
     @objc private func useFillMode() {
         hideCaptureFolderButton()
-        previewView.previewLayer.videoGravity = .resizeAspectFill
+        previewView.setVideoGravity(.resizeAspectFill)
         fitButton.state = .off
         fillButton.state = .on
     }
@@ -657,6 +840,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
     @objc private func quitApp() {
         stopRecordingIfNeeded()
         audioMonitor.stop()
+        wifiReceiver?.disconnect()
+        wifiReceiver = nil
+        wifiAudioPlayer.stop()
+        wifiBrowser.stop()
+        wifiSenderView.stopSharingIfNeeded()
         NSApp.terminate(nil)
     }
 
@@ -733,8 +921,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
         window.contentView?.addSubview(panel)
     }
 
+    private var isSourceActive: Bool {
+        session.isRunning || activeWiFiPeer != nil
+    }
+
     @objc private func startRecording() {
-        guard session.isRunning, !isRecording else {
+        guard isSourceActive, !isRecording else {
             return
         }
 
@@ -771,14 +963,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
     }
 
     private func beginRecording(to directory: URL) {
-        guard session.isRunning, !isRecording else { return }
+        guard isSourceActive, !isRecording else { return }
 
-        sessionQueue.async { [weak self] in
-            guard let self else { return }
-            if self.currentAudioCaptureInput == nil {
-                self.session.beginConfiguration()
-                self.addAudioCaptureInputIfPossible()
-                self.session.commitConfiguration()
+        let isWiFiSource = (activeWiFiPeer != nil)
+        if !isWiFiSource {
+            sessionQueue.async { [weak self] in
+                guard let self else { return }
+                if self.currentAudioCaptureInput == nil {
+                    self.session.beginConfiguration()
+                    self.addAudioCaptureInputIfPossible()
+                    self.session.commitConfiguration()
+                }
             }
         }
 
@@ -819,7 +1014,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
         recordingIndicator.alphaValue = 1
         recordingIndicator.isHidden = true
         stopRecordingButton.isHidden = true
-        videoButton.isHidden = false
+        videoButton.isHidden = (appMode != .receiver)
     }
 
     private func startRecordingBlink() {
@@ -919,15 +1114,170 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
         return NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:])
     }
 
-    private func startSelectedDevice() {
-        // 팝업 인덱스 0 = "선택하세요" 플레이스홀더 → devices 배열은 index-1
+    private func startSelectedReceiverSource() {
         let popupIndex = devicePopup.indexOfSelectedItem
-        let deviceIndex = popupIndex - 1
-        guard devices.indices.contains(deviceIndex) else {
+        let sourceIndex = popupIndex - 1
+        guard receiverSources.indices.contains(sourceIndex) else {
             return
         }
 
-        let device = devices[deviceIndex]
+        switch receiverSources[sourceIndex] {
+        case .usb(let device):
+            disconnectWiFiPeer()
+            previewView.setWiFiMode(false)
+            presetPopup.isEnabled = true
+            audioControlButton.isEnabled = !audioDevices.isEmpty
+            startUSBDevice(device)
+        case .wifi(let peer):
+            stopUSBCapture()
+            connectWiFiPeer(peer)
+        }
+    }
+
+    private func stopUSBCapture() {
+        audioMonitor.stop()
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            if self.session.isRunning {
+                self.session.stopRunning()
+            }
+            self.session.beginConfiguration()
+            if let oldInput = self.currentInput {
+                self.session.removeInput(oldInput)
+                self.currentInput = nil
+            }
+            if let oldAudio = self.currentAudioCaptureInput {
+                self.session.removeInput(oldAudio)
+                self.currentAudioCaptureInput = nil
+            }
+            self.session.commitConfiguration()
+        }
+    }
+
+    private func connectWiFiPeer(_ peer: WiFiCastPeer) {
+        disconnectWiFiPeer()
+
+        activeWiFiPeer = peer
+        wifiVideoWidth = 0
+        wifiVideoHeight = 0
+
+        previewView.setWiFiMode(true)
+        placeholderView.isHidden = true
+        presetPopup.isEnabled = false
+        audioControlButton.isEnabled = false
+
+        let outputVolume = Float(isAudioMuted ? 0 : volumeLevel / 10)
+        wifiAudioPlayer.volume = outputVolume
+        wifiAudioPlayer.start()
+
+        let receiver = WiFiCastReceiver()
+        receiver.onStateChanged = { [weak self] message in
+            self?.statusLabel.stringValue = message
+        }
+        receiver.onMetadataReceived = { [weak self] hello in
+            guard let self else { return }
+            let audioText = hello.audioEnabled ? "소리 켜짐" : "소리 없음"
+            self.statusLabel.stringValue = "[Wi-Fi] \(hello.hostName) · \(hello.width)×\(hello.height) \(hello.fps)fps"
+            self.statusLabel.toolTip = "\(hello.hostName)\n해상도: \(hello.width)×\(hello.height)\n프레임: \(hello.fps)fps\n오디오: \(audioText)"
+        }
+        receiver.onFirstFrameReceived = { [weak self] width, height in
+            guard let self, let activePeer = self.activeWiFiPeer else { return }
+            self.statusLabel.stringValue = "[Wi-Fi] \(activePeer.name) · \(width)×\(height) 수신 중"
+        }
+        receiver.onVideoFrame = { [weak self] pixelBuffer, timestampUs in
+            self?.handleWiFiVideoFrame(pixelBuffer, timestampUs: timestampUs)
+        }
+        receiver.onAudioData = { [weak self] pcmData, timestampUs in
+            self?.handleWiFiAudioData(pcmData, timestampUs: timestampUs)
+        }
+        receiver.onDisconnected = { [weak self] reason in
+            guard let self else { return }
+            self.stopRecordingIfNeeded()
+            self.disconnectWiFiPeer()
+            self.placeholderView.isHidden = false
+            self.placeholderView.reload()
+            self.statusLabel.stringValue = reason ?? "Wi-Fi 연결 종료"
+            self.reloadReceiverPopup()
+        }
+
+        wifiReceiver = receiver
+        receiver.connect(to: peer)
+    }
+
+    private func disconnectWiFiPeer() {
+        activeWiFiPeer = nil
+        wifiVideoWidth = 0
+        wifiVideoHeight = 0
+        wifiReceiver?.disconnect()
+        wifiReceiver = nil
+        wifiAudioPlayer.stop()
+        previewView.clearWiFiDisplay()
+        previewView.setWiFiMode(false)
+        presetPopup.isEnabled = true
+        audioControlButton.isEnabled = !audioDevices.isEmpty
+    }
+
+    private func handleWiFiVideoFrame(_ pixelBuffer: CVPixelBuffer, timestampUs: Int64) {
+        frameQueue.async { [weak self] in
+            self?.latestPixelBuffer = pixelBuffer
+        }
+
+        let width = Int32(CVPixelBufferGetWidth(pixelBuffer))
+        let height = Int32(CVPixelBufferGetHeight(pixelBuffer))
+        if width > 0, height > 0, (width != wifiVideoWidth || height != wifiVideoHeight) {
+            wifiVideoWidth = width
+            wifiVideoHeight = height
+            DispatchQueue.main.async { [weak self] in
+                self?.adjustWindowAspectRatio(videoWidth: width, videoHeight: height)
+            }
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.activeWiFiPeer != nil else { return }
+            self.previewView.displayWiFiPixelBuffer(pixelBuffer)
+        }
+
+        videoOutputQueue.async { [weak self] in
+            guard let self, self.isRecording else { return }
+
+            var formatDesc: CMVideoFormatDescription?
+            guard CMVideoFormatDescriptionCreateForImageBuffer(
+                allocator: kCFAllocatorDefault,
+                imageBuffer: pixelBuffer,
+                formatDescriptionOut: &formatDesc
+            ) == noErr, let formatDesc else {
+                return
+            }
+
+            var recordTiming = CMSampleTimingInfo(
+                duration: .invalid,
+                presentationTimeStamp: CMTime(value: timestampUs, timescale: 1_000_000),
+                decodeTimeStamp: .invalid
+            )
+            var recordSampleBuffer: CMSampleBuffer?
+            if CMSampleBufferCreateReadyWithImageBuffer(
+                allocator: kCFAllocatorDefault,
+                imageBuffer: pixelBuffer,
+                formatDescription: formatDesc,
+                sampleTiming: &recordTiming,
+                sampleBufferOut: &recordSampleBuffer
+            ) == noErr, let recordSampleBuffer {
+                self.appendWiFiVideoSampleBuffer(recordSampleBuffer)
+            }
+        }
+    }
+
+    private func handleWiFiAudioData(_ pcmData: Data, timestampUs: Int64) {
+        wifiAudioPlayer.enqueue(pcmData: pcmData)
+        guard let audioSampleBuffer = WiFiAudioPlayer.makeAudioSampleBuffer(pcmData: pcmData, timestampUs: timestampUs) else {
+            return
+        }
+        videoOutputQueue.async { [weak self] in
+            self?.appendWiFiAudioSampleBuffer(audioSampleBuffer)
+        }
+    }
+
+    private func startUSBDevice(_ device: AVCaptureDevice) {
         let presetIndex = presetPopup.indexOfSelectedItem
         statusLabel.stringValue = "\(device.localizedName) 연결 중..."
 
@@ -1018,8 +1368,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
     }
 
     private func applyAudioVolume() {
-        let outputVolume = isAudioMuted ? 0 : volumeLevel / 10
-        audioMonitor.volume = Float(outputVolume)
+        let outputVolume = Float(isAudioMuted ? 0 : volumeLevel / 10)
+        audioMonitor.volume = outputVolume
+        wifiAudioPlayer.volume = outputVolume
         volumeButton.image = isAudioMuted || volumeLevel == 0 ? NSImage.volumeOffIcon() : NSImage.volumeIcon()
     }
 
@@ -1308,6 +1659,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
         assetWriterInput.append(sampleBuffer)
     }
 
+    private func appendWiFiVideoSampleBuffer(_ sampleBuffer: CMSampleBuffer) {
+        guard isRecording else { return }
+
+        if assetWriter == nil {
+            do {
+                try startAssetWriter(with: sampleBuffer)
+            } catch {
+                isRecording = false
+                DispatchQueue.main.async { [weak self] in
+                    self?.hideRecordingControls()
+                    self?.statusLabel.stringValue = "녹화 실패"
+                }
+                return
+            }
+        }
+
+        guard let assetWriterInput,
+              assetWriterInput.isReadyForMoreMediaData,
+              assetWriter?.status == .writing else {
+            return
+        }
+
+        assetWriterInput.append(sampleBuffer)
+    }
+
+    private func appendWiFiAudioSampleBuffer(_ sampleBuffer: CMSampleBuffer) {
+        guard isRecording,
+              let writer = assetWriter,
+              writer.status == .writing,
+              let audioInput = assetWriterAudioInput,
+              audioInput.isReadyForMoreMediaData,
+              let startTime = recordingStartTime else {
+            return
+        }
+
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        guard CMTIME_IS_VALID(pts), pts >= startTime else { return }
+        audioInput.append(sampleBuffer)
+    }
+
     private func startAssetWriter(with sampleBuffer: CMSampleBuffer) throws {
         guard let recordingURL,
               let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
@@ -1331,7 +1722,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
         writer.add(videoInput)
 
         // 오디오 트랙 (AAC 인코딩: MP4 컨테이너 표준)
-        if currentAudioCaptureInput != nil {
+        if currentAudioCaptureInput != nil || activeWiFiPeer != nil {
             let audioOutputSettings: [String: Any] = [
                 AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
                 AVSampleRateKey: 48000,

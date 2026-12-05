@@ -179,4 +179,22 @@ extension NSImage {
         }
         return NSImage(size: NSSize(width: 20, height: 20))
     }
+
+    static func modeSwitchIcon() -> NSImage {
+        if let image = NSImage(
+            systemSymbolName: "rectangle.2.swap",
+            accessibilityDescription: "모드 전환"
+        ) {
+            image.isTemplate = true
+            return image
+        }
+        if let image = NSImage(
+            systemSymbolName: "arrow.triangle.2.circlepath",
+            accessibilityDescription: "모드 전환"
+        ) {
+            image.isTemplate = true
+            return image
+        }
+        return NSImage(size: NSSize(width: 16, height: 16))
+    }
 }

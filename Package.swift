@@ -20,7 +20,12 @@ let package = Package(
                 .linkedFramework("AppKit"),
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("CoreMedia"),
-                .linkedFramework("WebKit")
+                .linkedFramework("WebKit"),
+                .linkedFramework("ScreenCaptureKit"),
+                .linkedFramework("VideoToolbox"),
+                .linkedFramework("Network"),
+                .linkedFramework("CoreVideo"),
+                .linkedFramework("AudioToolbox")
             ]
         )
     ]

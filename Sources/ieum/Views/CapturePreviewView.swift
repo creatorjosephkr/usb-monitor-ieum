@@ -5,6 +5,8 @@ import QuartzCore
 
 final class CapturePreviewView: NSView {
     let previewLayer = AVCaptureVideoPreviewLayer()
+    let wifiVideoLayer = CALayer()
+    private lazy var fallbackCIContext = CIContext()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -13,6 +15,13 @@ final class CapturePreviewView: NSView {
         previewLayer.backgroundColor = NSColor.black.cgColor
         previewLayer.videoGravity = .resizeAspect
         layer?.addSublayer(previewLayer)
+
+        wifiVideoLayer.backgroundColor = NSColor.black.cgColor
+        wifiVideoLayer.contentsGravity = .resizeAspect
+        wifiVideoLayer.magnificationFilter = .linear
+        wifiVideoLayer.minificationFilter = .trilinear
+        wifiVideoLayer.isHidden = true
+        layer?.addSublayer(wifiVideoLayer)
     }
 
     required init?(coder: NSCoder) {
@@ -21,7 +30,49 @@ final class CapturePreviewView: NSView {
 
     override func layout() {
         super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         previewLayer.frame = bounds
+        wifiVideoLayer.frame = bounds
+        CATransaction.commit()
+    }
+
+    func setWiFiMode(_ isWiFi: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        previewLayer.frame = bounds
+        wifiVideoLayer.frame = bounds
+        previewLayer.isHidden = isWiFi
+        wifiVideoLayer.isHidden = !isWiFi
+        wifiVideoLayer.contents = nil
+        CATransaction.commit()
+        needsLayout = true
+    }
+
+    func setVideoGravity(_ gravity: AVLayerVideoGravity) {
+        previewLayer.videoGravity = gravity
+        wifiVideoLayer.contentsGravity = (gravity == .resizeAspectFill) ? .resizeAspectFill : .resizeAspect
+    }
+
+    func displayWiFiPixelBuffer(_ pixelBuffer: CVPixelBuffer) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let surface = CVPixelBufferGetIOSurface(pixelBuffer)?.takeUnretainedValue() {
+            wifiVideoLayer.contents = surface
+        } else {
+            let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+            if let cgImage = fallbackCIContext.createCGImage(ciImage, from: ciImage.extent) {
+                wifiVideoLayer.contents = cgImage
+            }
+        }
+        CATransaction.commit()
+    }
+
+    func clearWiFiDisplay() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        wifiVideoLayer.contents = nil
+        CATransaction.commit()
     }
 
     override func mouseDown(with event: NSEvent) {

@@ -4,8 +4,8 @@ import os, sys, unicodedata
 # 환경 변수에서 값 읽기 (Makefile에서 전달)
 app_path        = os.environ.get("DMG_APP_PATH",      ".build/release/ieum.app")
 bg_path         = os.environ.get("DMG_BG_PATH",       "build/bg@2x.png")
-volume_name     = os.environ.get("DMG_VOLUME_NAME",   "이음(ieum)")
-display_name    = os.environ.get("DMG_DISPLAY_NAME",  "이음(ieum).app")  # DMG 안에 표시될 이름
+volume_name     = os.environ.get("DMG_VOLUME_NAME",   "이음")
+display_name    = os.environ.get("DMG_DISPLAY_NAME",  "이음.app")  # DMG 안에 표시될 이름
 window_x        = int(os.environ.get("DMG_WINDOW_X",  "600"))
 window_y        = int(os.environ.get("DMG_WINDOW_Y",  "400"))
 window_w        = int(os.environ.get("DMG_WINDOW_W",  "540"))

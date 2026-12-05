@@ -1,7 +1,7 @@
 APP_NAME := ieum
-DISPLAY_NAME := 이음(ieum)
-VERSION := 1.4.0
-DMG_VOLUME_NAME ?= 이음(ieum)
+DISPLAY_NAME := 이음
+VERSION := 1.5.0
+DMG_VOLUME_NAME ?= 이음
 DMG_WINDOW_X ?= 200
 DMG_WINDOW_Y ?= 300
 DMG_WINDOW_WIDTH ?= 540
@@ -17,8 +17,8 @@ BUILD_DIR_INTEL := .build/x86_64/release
 APP_DIR_ARM := build/arm64/$(DISPLAY_NAME).app
 APP_DIR_INTEL := build/intel/$(DISPLAY_NAME).app
 
-DMG_FILE_INTEL := build/$(DISPLAY_NAME)-v$(VERSION)-Mac-intel.dmg
-DMG_FILE_ARM := build/$(DISPLAY_NAME)-v$(VERSION)-Mac-ARM.dmg
+DMG_FILE_INTEL := build/$(APP_NAME)-v$(VERSION)-macOS-intel.dmg
+DMG_FILE_ARM := build/$(APP_NAME)-v$(VERSION)-macOS-ARM.dmg
 
 ICONSET_SRC := build/icon.iconset
 ICONSET_TMP := build/generated.iconset
@@ -64,9 +64,12 @@ app-arm: build-arm icon
 	mkdir -p "$(APP_DIR_ARM)/Contents/Resources"
 	cp Info.plist "$(APP_DIR_ARM)/Contents/Info.plist"
 	cp "$(BUILD_DIR_ARM)/$(APP_NAME)" "$(APP_DIR_ARM)/Contents/MacOS/$(APP_NAME)"
-	cp -R "$(BUILD_DIR_ARM)/$(APP_NAME)_$(APP_NAME).bundle" "$(APP_DIR_ARM)/"
+	cp -R "$(BUILD_DIR_ARM)/$(APP_NAME)_$(APP_NAME).bundle" "$(APP_DIR_ARM)/Contents/Resources/"
 	cp -R icons "$(APP_DIR_ARM)/Contents/Resources/icons"
 	cp "$(ICON_ICNS)" "$(APP_DIR_ARM)/Contents/Resources/icon.icns"
+	find "$(APP_DIR_ARM)" -name '.DS_Store' -delete
+	xattr -cr "$(APP_DIR_ARM)"
+	codesign --force --deep --sign - "$(APP_DIR_ARM)"
 
 app-intel: build-intel icon
 	rm -rf "$(APP_DIR_INTEL)"
@@ -74,9 +77,12 @@ app-intel: build-intel icon
 	mkdir -p "$(APP_DIR_INTEL)/Contents/Resources"
 	cp Info.plist "$(APP_DIR_INTEL)/Contents/Info.plist"
 	cp "$(BUILD_DIR_INTEL)/$(APP_NAME)" "$(APP_DIR_INTEL)/Contents/MacOS/$(APP_NAME)"
-	cp -R "$(BUILD_DIR_INTEL)/$(APP_NAME)_$(APP_NAME).bundle" "$(APP_DIR_INTEL)/"
+	cp -R "$(BUILD_DIR_INTEL)/$(APP_NAME)_$(APP_NAME).bundle" "$(APP_DIR_INTEL)/Contents/Resources/"
 	cp -R icons "$(APP_DIR_INTEL)/Contents/Resources/icons"
 	cp "$(ICON_ICNS)" "$(APP_DIR_INTEL)/Contents/Resources/icon.icns"
+	find "$(APP_DIR_INTEL)" -name '.DS_Store' -delete
+	xattr -cr "$(APP_DIR_INTEL)"
+	codesign --force --deep --sign - "$(APP_DIR_INTEL)"
 
 dmg: dmg-intel dmg-arm
 

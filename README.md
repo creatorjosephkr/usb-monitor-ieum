@@ -31,7 +31,8 @@ USB HDMI 캡처보드를 통해 다른 기기의 화면과 소리를 Mac에서 �
 ## 주요 기능
 
 - USB HDMI 캡처보드 영상 표시
-- 비디오 입력 장치 선택
+- **Mac ↔ Mac Wi-Fi 실시간 화면·소리 공유 (송신/수신 모드 전환)**
+- 비디오 입력 장치 선택 (USB 캡처보드 및 같은 Wi-Fi의 송신 Mac 통합 목록)
 - 720p / 1080p / 4K, 30fps / 60fps 프리셋 (비압축 YUV / MJPEG 선택 및 스마트 포맷 매칭)
 - 입력 영상 비율에 맞는 창 크기 자동 조정
 - Fit / Fill 화면 모드 및 전체 화면 모드 (`Cmd+F` / 더블 클릭)
@@ -44,6 +45,14 @@ USB HDMI 캡처보드를 통해 다른 기기의 화면과 소리를 Mac에서 �
 - 후원 기능 (카카오뱅크 / 페이팔)
 
 ## 업데이트 내역
+
+### v1.5.0 (2026-12-05)
+
+- **Mac ↔ Mac Wi-Fi 실시간 화면·소리 공유 기능 추가**: `ScreenCaptureKit` 화면+시스템 오디오(48kHz 스테레오) 캡처, `VideoToolbox` 하드웨어 H.264 저지연 인코딩/디코딩, Bonjour(`_ieum-cast._tcp`) 자동 탐색 및 LAN IPv4 직접 연결
+- **모드 선택 화면 및 즉시 전환**: 앱 실행 시 [수신 모드 / 송신 모드] 선택, 타이틀바 버튼 및 `Cmd+Shift+M`으로 언제든 전환
+- **수신 모드 통합 연동**: USB HDMI 캡처보드와 같은 Wi-Fi 송신 Mac을 장치 목록에 함께 표시하며, Wi-Fi 수신 중에도 색감 보정·Fit/Fill·전체 화면·볼륨 조절·스크린샷 캡처·소리 포함 MP4 녹화 지원
+- **화질 및 스트리밍 안정성 개선**: GOP 무결성 보장(혼잡 시 깨진 P-프레임 차단 및 즉시 IDR 키프레임 복구), CABAC·BT.709 고화질 프리셋(최대 25 Mbps), Zero-Copy IOSurface GPU 렌더링(`CALayer`), 앱 번들 ad-hoc 서명 및 `Info.plist` 바인딩 적용
+- **패키징 개선**: 설치 앱 이름을 `이음.app`으로 간소화하고 DMG 파일명을 `ieum-v1.5.0-macOS-ARM.dmg` / `ieum-v1.5.0-macOS-intel.dmg` 형식으로 통일
 
 ### v1.4.0 (2026-12-05)
 
@@ -117,11 +126,11 @@ USB HDMI 캡처보드를 통해 다른 기기의 화면과 소리를 Mac에서 �
 ## 설치
 
 1. GitHub Releases에서 사용하는 Mac CPU에 맞는 DMG 파일 다운로드:
-   - Apple Silicon (M1/M2/M3/M4 등): `이음(ieum)-v1.4.0-Mac-ARM.dmg`
-   - Intel CPU: `이음(ieum)-v1.4.0-Mac-intel.dmg`
+   - Apple Silicon (M1/M2/M3/M4 등): `ieum-v1.5.0-macOS-ARM.dmg`
+   - Intel CPU: `ieum-v1.5.0-macOS-intel.dmg`
 2. DMG 파일 열기
-3. `이음(ieum).app`을 `Applications` 폴더로 드래그
-4. `Applications` 폴더에서 `이음(ieum)` 실행
+3. `이음.app`을 `Applications` 폴더로 드래그
+4. `Applications` 폴더에서 `이음` 실행
 
 처음 실행하면 카메라/마이크 권한을 허용해야 한다.
 
@@ -161,7 +170,8 @@ Use it to display HDMI devices such as a Mac mini, game console, or Windows PC d
 ## Features
 
 - USB HDMI capture card video preview
-- Video input device selection
+- **Mac ↔ Mac Wi-Fi real-time screen & audio sharing (Sender / Receiver mode switching)**
+- Video input device selection (unified list of USB capture cards and Wi-Fi sender Macs)
 - 720p / 1080p / 4K and 30fps / 60fps presets (with Uncompressed YUV / MJPEG selection and smart format matching)
 - Automatic window resizing to match input video aspect ratio
 - Fit / Fill display modes and full-screen mode (`Cmd+F` / double-click)
@@ -174,6 +184,14 @@ Use it to display HDMI devices such as a Mac mini, game console, or Windows PC d
 - Donation support (KakaoBank / PayPal)
 
 ## Changelog
+
+### v1.5.0 (2026-12-05)
+
+- **Mac ↔ Mac Wi-Fi Real-Time Screen & Audio Sharing**: Screen and system audio (48kHz stereo) capture via `ScreenCaptureKit`, low-latency hardware H.264 encoding/decoding via `VideoToolbox`, Bonjour (`_ieum-cast._tcp`) auto-discovery, and direct LAN IPv4 TCP streaming
+- **Startup Mode Selection & Instant Switching**: Choose between Receiver Mode and Sender Mode at launch, and switch anytime via the titlebar button or `Cmd+Shift+M`
+- **Unified Receiver Integration**: Displays both USB HDMI capture cards and Wi-Fi sender Macs in one device menu; color adjustments, Fit/Fill, full-screen, volume/mute, screenshot capture, and MP4 recording with audio all work seamlessly over Wi-Fi
+- **Quality & Streaming Stability Improvements**: Preserves H.264 GOP integrity (drops broken P-frames under congestion and requests immediate IDR keyframes), adds CABAC/BT.709 quality presets up to 25 Mbps, zero-copy IOSurface `CALayer` rendering, and ad-hoc bundle signing with bound `Info.plist`
+- **Packaging Improvements**: Simplified installed app name to `이음.app` and standardized DMG filenames to `ieum-v1.5.0-macOS-ARM.dmg` / `ieum-v1.5.0-macOS-intel.dmg`
 
 ### v1.4.0 (2026-12-05)
 
@@ -247,11 +265,11 @@ Use it to display HDMI devices such as a Mac mini, game console, or Windows PC d
 ## Installation
 
 1. Download the DMG corresponding to your Mac CPU from GitHub Releases:
-   - Apple Silicon (M1/M2/M3/M4, etc.): `이음(ieum)-v1.4.0-Mac-ARM.dmg`
-   - Intel CPU: `이음(ieum)-v1.4.0-Mac-intel.dmg`
+   - Apple Silicon (M1/M2/M3/M4, etc.): `ieum-v1.5.0-macOS-ARM.dmg`
+   - Intel CPU: `ieum-v1.5.0-macOS-intel.dmg`
 2. Open the DMG file.
-3. Drag `이음(ieum).app` into the `Applications` folder.
-4. Launch `이음(ieum)` from `Applications`.
+3. Drag `이음.app` into the `Applications` folder.
+4. Launch `이음` from `Applications`.
 
 Camera and microphone permissions are required on first launch.
 
