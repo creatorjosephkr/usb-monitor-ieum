@@ -1,6 +1,14 @@
 APP_NAME := ieum
 DISPLAY_NAME := 이음
-VERSION := 1.5.1
+VERSION := 1.6.0
+SIGN_IDENTITY ?= -
+ENTITLEMENTS := entitlements.plist
+NOTARY_PROFILE ?=
+ifeq ($(SIGN_IDENTITY),-)
+CODESIGN_APP_FLAGS := --force --deep --sign -
+else
+CODESIGN_APP_FLAGS := --force --options runtime --timestamp --entitlements "$(ENTITLEMENTS)" --sign "$(SIGN_IDENTITY)"
+endif
 DMG_VOLUME_NAME ?= 이음
 DMG_WINDOW_X ?= 200
 DMG_WINDOW_Y ?= 300
@@ -29,7 +37,7 @@ DMG_DIR := build/dmg
 DMG_BG_1X ?= build/bg.png
 DMG_BG_2X ?= build/bg@2x.png
 
-.PHONY: all build build-arm build-intel icon force-icon app app-arm app-intel dmg dmg-arm dmg-intel run clean
+.PHONY: all build build-arm build-intel icon force-icon app app-arm app-intel dmg dmg-arm dmg-intel notarize notarize-arm notarize-intel run clean
 
 all: dmg
 
@@ -69,7 +77,7 @@ app-arm: build-arm icon
 	cp "$(ICON_ICNS)" "$(APP_DIR_ARM)/Contents/Resources/icon.icns"
 	find "$(APP_DIR_ARM)" -name '.DS_Store' -delete
 	xattr -cr "$(APP_DIR_ARM)"
-	codesign --force --deep --sign - "$(APP_DIR_ARM)"
+	codesign $(CODESIGN_APP_FLAGS) "$(APP_DIR_ARM)"
 
 app-intel: build-intel icon
 	rm -rf "$(APP_DIR_INTEL)"
@@ -82,7 +90,7 @@ app-intel: build-intel icon
 	cp "$(ICON_ICNS)" "$(APP_DIR_INTEL)/Contents/Resources/icon.icns"
 	find "$(APP_DIR_INTEL)" -name '.DS_Store' -delete
 	xattr -cr "$(APP_DIR_INTEL)"
-	codesign --force --deep --sign - "$(APP_DIR_INTEL)"
+	codesign $(CODESIGN_APP_FLAGS) "$(APP_DIR_INTEL)"
 
 dmg: dmg-intel dmg-arm
 
@@ -104,6 +112,9 @@ dmg-intel: app-intel
 	DMG_APPS_Y="$(DMG_APPLICATIONS_Y)" \
 	python3 -m dmgbuild -s scripts/dmgbuild-settings.py "$(DMG_VOLUME_NAME)" "$(DMG_FILE_INTEL)"
 	-hdiutil detach "/Volumes/$(DMG_VOLUME_NAME)" >/dev/null 2>&1 || true
+ifneq ($(SIGN_IDENTITY),-)
+	codesign --force --timestamp --sign "$(SIGN_IDENTITY)" "$(DMG_FILE_INTEL)"
+endif
 
 dmg-arm: app-arm
 	-hdiutil detach "/Volumes/$(DMG_VOLUME_NAME)" >/dev/null 2>&1 || true
@@ -123,6 +134,23 @@ dmg-arm: app-arm
 	DMG_APPS_Y="$(DMG_APPLICATIONS_Y)" \
 	python3 -m dmgbuild -s scripts/dmgbuild-settings.py "$(DMG_VOLUME_NAME)" "$(DMG_FILE_ARM)"
 	-hdiutil detach "/Volumes/$(DMG_VOLUME_NAME)" >/dev/null 2>&1 || true
+ifneq ($(SIGN_IDENTITY),-)
+	codesign --force --timestamp --sign "$(SIGN_IDENTITY)" "$(DMG_FILE_ARM)"
+endif
+
+notarize: notarize-intel notarize-arm
+
+notarize-intel: dmg-intel
+	@test -n "$(NOTARY_PROFILE)" || (echo "NOTARY_PROFILE is required" && exit 1)
+	xcrun notarytool submit "$(DMG_FILE_INTEL)" --keychain-profile "$(NOTARY_PROFILE)" --wait
+	xcrun stapler staple "$(DMG_FILE_INTEL)"
+	xcrun stapler validate "$(DMG_FILE_INTEL)"
+
+notarize-arm: dmg-arm
+	@test -n "$(NOTARY_PROFILE)" || (echo "NOTARY_PROFILE is required" && exit 1)
+	xcrun notarytool submit "$(DMG_FILE_ARM)" --keychain-profile "$(NOTARY_PROFILE)" --wait
+	xcrun stapler staple "$(DMG_FILE_ARM)"
+	xcrun stapler validate "$(DMG_FILE_ARM)"
 
 run: app-arm
 	open "$(APP_DIR_ARM)"

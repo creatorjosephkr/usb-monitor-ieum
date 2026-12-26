@@ -46,6 +46,11 @@ USB HDMI 캡처보드를 통해 다른 기기의 화면과 소리를 Mac에서 �
 
 ## 업데이트 내역
 
+### v1.6.0 (2026-12-26)
+
+- **Apple Developer ID 서명 및 공증(Notarization) 적용**: Hardened Runtime, Secure Timestamp 및 카메라·마이크 권한 Entitlements(`entitlements.plist`)를 적용해 Gatekeeper 경고 없이 바로 실행 가능
+- **DMG 서명 및 공증 티켓 스테이플링**: Apple Silicon / Intel DMG 배포본에 서명, Apple 공증 및 스테이플링 검증 파이프라인(`Makefile`) 추가
+
 ### v1.5.1 (2026-12-05)
 
 - **로그인 시 앱 자동 실행 옵션 추가**: macOS 기본 로그인 항목(`SMAppService`) 및 `LaunchAgents` 폴백을 지원해 재부팅/로그인 직후 자동으로 앱 실행 가능
@@ -133,8 +138,8 @@ USB HDMI 캡처보드를 통해 다른 기기의 화면과 소리를 Mac에서 �
 ## 설치
 
 1. GitHub Releases에서 사용하는 Mac CPU에 맞는 DMG 파일 다운로드:
-   - Apple Silicon (M1/M2/M3/M4 등): `ieum-v1.5.1-macOS-ARM.dmg`
-   - Intel CPU: `ieum-v1.5.1-macOS-intel.dmg`
+   - Apple Silicon (M1/M2/M3/M4 등): `ieum-v1.6.0-macOS-ARM.dmg`
+   - Intel CPU: `ieum-v1.6.0-macOS-intel.dmg`
 2. DMG 파일 열기
 3. `이음.app`을 `Applications` 폴더로 드래그
 4. `Applications` 폴더에서 `이음` 실행
@@ -191,6 +196,11 @@ Use it to display HDMI devices such as a Mac mini, game console, or Windows PC d
 - Donation support (KakaoBank / PayPal)
 
 ## Changelog
+
+### v1.6.0 (2026-12-26)
+
+- **Apple Developer ID Signing & Notarization**: Enabled Hardened Runtime, secure timestamps, and camera/microphone entitlements (`entitlements.plist`) so the app launches cleanly without Gatekeeper warnings
+- **Signed & Stapled DMG Releases**: Added DMG code signing, Apple notarization, and stapler verification targets to `Makefile` for both Apple Silicon and Intel builds
 
 ### v1.5.1 (2026-12-05)
 
@@ -279,8 +289,8 @@ Use it to display HDMI devices such as a Mac mini, game console, or Windows PC d
 ## Installation
 
 1. Download the DMG corresponding to your Mac CPU from GitHub Releases:
-   - Apple Silicon (M1/M2/M3/M4, etc.): `ieum-v1.5.1-macOS-ARM.dmg`
-   - Intel CPU: `ieum-v1.5.1-macOS-intel.dmg`
+   - Apple Silicon (M1/M2/M3/M4, etc.): `ieum-v1.6.0-macOS-ARM.dmg`
+   - Intel CPU: `ieum-v1.6.0-macOS-intel.dmg`
 2. Open the DMG file.
 3. Drag `이음.app` into the `Applications` folder.
 4. Launch `이음` from `Applications`.
