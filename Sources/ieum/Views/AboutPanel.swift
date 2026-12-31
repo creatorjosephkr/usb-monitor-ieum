@@ -95,13 +95,13 @@ final class AboutPanel: NSView {
 
         // app description
         let descLabel = NSTextField(labelWithString:
-            "USB HDMI 캡처보드와 Wi-Fi 실시간 화면·소리 공유를 통해\n다른 기기의 화면을 Mac에서 바로 보고 녹화할 수 있는\n무료 macOS 모니터 앱입니다.")
-        descLabel.font                 = .systemFont(ofSize: 12.5, weight: .regular)
+            "macOS 전용으로 개발되었으며, USB HDMI 캡처보드와\nWi-Fi 실시간 화면·소리 공유를 지원합니다.\nWindows용 뷰어를 추가 제공하여 기본적인 송/수신이 가능합니다.")
+        descLabel.font                 = .systemFont(ofSize: 12.0, weight: .regular)
         descLabel.textColor            = NSColor(white: 0.3, alpha: 1.0)
         descLabel.alignment            = .center
         descLabel.maximumNumberOfLines = 4
         descLabel.lineBreakMode        = .byWordWrapping
-        descLabel.frame                = NSRect(x: 28, y: 38, width: bounds.width - 56, height: 62)
+        descLabel.frame                = NSRect(x: 24, y: 38, width: bounds.width - 48, height: 62)
         addSubview(descLabel)
 
         // footer

@@ -1437,7 +1437,8 @@ class MainWindow(QMainWindow):
             self,
             "이음 소개",
             f"<b>이음 (ieum)</b><br>버전 {APP_VERSION}<br><br>"
-            "Mac과 Windows 간 Wi-Fi 실시간 화면·소리 송수신을 지원하는 무료 앱입니다.<br>"
+            "macOS 전용으로 개발되었으나, Windows용 뷰어를 추가 제공하여<br>"
+            "기본적인 Wi-Fi 화면·소리 송/수신이 가능합니다.<br><br>"
             "© creatorjosephkr",
         )
 
