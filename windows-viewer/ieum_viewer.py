@@ -722,10 +722,18 @@ class VideoLabel(_VIDEO_BASE):
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self._current_image: Optional[QImage] = None
         self._placeholder = "상단의 [주변 기기 검색]을 눌러 Mac 송신 기기를 선택하거나 IP를 입력하세요."
-        self._fill_mode = False
+        self._original_size_mode = False
+        self._pan_offset_x = 0.0
+        self._pan_offset_y = 0.0
+        self._dragging = False
+        self._drag_start_pos = None
 
-    def set_fill_mode(self, fill: bool) -> None:
-        self._fill_mode = fill
+    def set_original_size_mode(self, enabled: bool) -> None:
+        self._original_size_mode = enabled
+        self._pan_offset_x = 0.0
+        self._pan_offset_y = 0.0
+        self._dragging = False
+        self.setCursor(Qt.CursorShape.OpenHandCursor if enabled else Qt.CursorShape.ArrowCursor)
         self.update()
 
     def update_frame(self, image: QImage) -> None:
@@ -739,6 +747,50 @@ class VideoLabel(_VIDEO_BASE):
 
     def current_image(self) -> Optional[QImage]:
         return self._current_image
+
+    def _clamp_pan(self, vw: float, vh: float, iw: float, ih: float) -> None:
+        max_x = max(0.0, (iw - vw) / 2.0)
+        max_y = max(0.0, (ih - vh) / 2.0)
+        self._pan_offset_x = max(-max_x, min(max_x, self._pan_offset_x))
+        self._pan_offset_y = max(-max_y, min(max_y, self._pan_offset_y))
+
+    def mousePressEvent(self, event) -> None:
+        if self._original_size_mode and event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = True
+            self._drag_start_pos = event.position()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._dragging and self._original_size_mode and self._drag_start_pos is not None:
+            delta = event.position() - self._drag_start_pos
+            self._drag_start_pos = event.position()
+            self._pan_offset_x += delta.x()
+            self._pan_offset_y += delta.y()
+            if self._current_image is not None and not self._current_image.isNull():
+                self._clamp_pan(
+                    float(self.width()),
+                    float(self.height()),
+                    float(self._current_image.width()),
+                    float(self._current_image.height()),
+                )
+            self.update()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._dragging and event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = False
+            self._drag_start_pos = None
+            self.setCursor(
+                Qt.CursorShape.OpenHandCursor if self._original_size_mode else Qt.CursorShape.ArrowCursor
+            )
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:
         self.double_clicked.emit()
@@ -759,10 +811,16 @@ class VideoLabel(_VIDEO_BASE):
             painter.end()
             return
 
-        scale = max(vw / iw, vh / ih) if self._fill_mode else min(vw / iw, vh / ih)
-        dw, dh = iw * scale, ih * scale
-        dx, dy = (vw - dw) / 2.0, (vh - dh) / 2.0
-        painter.drawImage(QRectF(dx, dy, dw, dh), self._current_image)
+        if self._original_size_mode:
+            self._clamp_pan(vw, vh, iw, ih)
+            dx = (vw - iw) / 2.0 + self._pan_offset_x
+            dy = (vh - ih) / 2.0 + self._pan_offset_y
+            painter.drawImage(QRectF(dx, dy, iw, ih), self._current_image)
+        else:
+            scale = min(vw / iw, vh / ih)
+            dw, dh = iw * scale, ih * scale
+            dx, dy = (vw - dw) / 2.0, (vh - dh) / 2.0
+            painter.drawImage(QRectF(dx, dy, dw, dh), self._current_image)
         painter.end()
 
 
@@ -983,7 +1041,7 @@ class MainWindow(QMainWindow):
         self._connect_btn.clicked.connect(self._toggle_connection)
         bar.addWidget(self._connect_btn)
 
-        self._fit_btn = QPushButton("화면 맞춤")
+        self._fit_btn = QPushButton("창에 맞추기")
         self._fit_btn.clicked.connect(self._toggle_fill_mode)
         bar.addWidget(self._fit_btn)
 
@@ -1355,8 +1413,8 @@ class MainWindow(QMainWindow):
 
     def _toggle_fill_mode(self) -> None:
         self._fill_mode = not self._fill_mode
-        self._video_label.set_fill_mode(self._fill_mode)
-        self._fit_btn.setText("화면 채움" if self._fill_mode else "화면 맞춤")
+        self._video_label.set_original_size_mode(self._fill_mode)
+        self._fit_btn.setText("원본 크기 보기" if self._fill_mode else "창에 맞추기")
 
     def _toggle_fullscreen(self) -> None:
         if self.isFullScreen():
