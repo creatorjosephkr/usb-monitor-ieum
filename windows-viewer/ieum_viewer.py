@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -699,6 +700,137 @@ class VideoLabel(QLabel):
         self.setPixmap(pixmap)
 
 
+class PeerSearchDialog(QDialog):
+    """Modal dialog for discovering and connecting to nearby Wi-Fi sender devices."""
+
+    peer_selected = Signal(object)
+    search_requested = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("주변 송신 기기 검색")
+        self.setModal(True)
+        self.resize(500, 380)
+        self.setStyleSheet(
+            """
+            QDialog { background-color: #161618; color: #f4f4f5; }
+            QLabel#status { color: #a0a0a8; font-size: 12px; }
+            QListWidget {
+                background-color: #111114;
+                border: 1px solid #2e2e33;
+                border-radius: 10px;
+                padding: 4px;
+            }
+            QListWidget::item { border-radius: 8px; padding: 2px; }
+            QListWidget::item:selected { background-color: #263b59; }
+            QListWidget::item:hover { background-color: #222226; }
+            """
+        )
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
+
+        header = QHBoxLayout()
+        title = QLabel("주변 송신 기기 검색")
+        title.setStyleSheet("font-size: 15px; font-weight: bold; color: #ffffff;")
+        header.addWidget(title, 1)
+
+        self._search_btn = QPushButton("검색 시작")
+        self._search_btn.setObjectName("primaryBlue")
+        self._search_btn.clicked.connect(self._on_search_clicked)
+        header.addWidget(self._search_btn)
+        layout.addLayout(header)
+
+        self._status_lbl = QLabel("같은 Wi-Fi의 Mac 송신 기기를 검색합니다. (Bonjour + LAN)")
+        self._status_lbl.setObjectName("status")
+        layout.addWidget(self._status_lbl)
+
+        self._list = QListWidget()
+        self._list.itemDoubleClicked.connect(self._connect_selected)
+        layout.addWidget(self._list, 1)
+
+        footer = QHBoxLayout()
+        self._count_lbl = QLabel("발견된 기기: 0대")
+        self._count_lbl.setObjectName("status")
+        footer.addWidget(self._count_lbl, 1)
+
+        self._connect_btn = QPushButton("선택한 기기 연결")
+        self._connect_btn.setObjectName("primaryBlue")
+        self._connect_btn.setEnabled(False)
+        self._connect_btn.clicked.connect(self._connect_selected)
+        footer.addWidget(self._connect_btn)
+
+        close_btn = QPushButton("닫기")
+        close_btn.clicked.connect(self.reject)
+        footer.addWidget(close_btn)
+        layout.addLayout(footer)
+
+        self._list.currentItemChanged.connect(lambda cur, _prev: self._connect_btn.setEnabled(cur is not None))
+
+    def _on_search_clicked(self) -> None:
+        self._search_btn.setEnabled(False)
+        self._search_btn.setText("검색 중...")
+        self._status_lbl.setText("주변 기기 검색 중... (Bonjour + LAN)")
+        self.search_requested.emit()
+
+    def set_search_finished(self, total: int) -> None:
+        self._search_btn.setEnabled(True)
+        self._search_btn.setText("다시 검색")
+        if total > 0:
+            self._status_lbl.setText(f"검색 완료: {total}대 발견 · 기기를 선택해 [연결]을 누르세요.")
+        else:
+            self._status_lbl.setText("찾은 기기가 없습니다. Mac 송신 모드 실행 여부와 같은 Wi-Fi를 확인하세요.")
+
+    def update_peers(self, peers: list[PeerEntry]) -> None:
+        self._count_lbl.setText(f"발견된 기기: {len(peers)}대")
+        self._list.clear()
+        for peer in peers:
+            item = QListWidgetItem(self._list)
+            item.setData(Qt.ItemDataRole.UserRole, peer)
+
+            row = QWidget()
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(10, 6, 10, 6)
+            row_layout.setSpacing(10)
+
+            text_col = QVBoxLayout()
+            text_col.setSpacing(1)
+            name_lbl = QLabel(peer.title)
+            name_lbl.setStyleSheet("font-size: 13px; font-weight: bold; color: #f4f4f5;")
+            sub_lbl = QLabel(peer.subtitle)
+            sub_lbl.setStyleSheet("font-size: 11px; color: #a0a0a8;")
+            text_col.addWidget(name_lbl)
+            text_col.addWidget(sub_lbl)
+            row_layout.addLayout(text_col, 1)
+
+            btn = QPushButton("연결")
+            btn.setObjectName("primaryBlue")
+            btn.setFixedWidth(68)
+            btn.clicked.connect(lambda _=False, p=peer: self._emit_and_close(p))
+            row_layout.addWidget(btn)
+
+            item.setSizeHint(row.sizeHint())
+            self._list.addItem(item)
+            self._list.setItemWidget(item, row)
+
+        if peers and self._list.currentRow() < 0:
+            self._list.setCurrentRow(0)
+        self._connect_btn.setEnabled(bool(peers))
+
+    def _connect_selected(self) -> None:
+        item = self._list.currentItem()
+        if item is None:
+            return
+        peer = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(peer, PeerEntry):
+            self._emit_and_close(peer)
+
+    def _emit_and_close(self, peer: PeerEntry) -> None:
+        self.peer_selected.emit(peer)
+        self.accept()
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -719,6 +851,8 @@ class MainWindow(QMainWindow):
         )
         self._connected = False
         self._fill_mode = False
+        self._cached_peers: list[PeerEntry] = []
+        self._search_dialog: Optional[PeerSearchDialog] = None
 
         self._build_menu()
         self._build_pages()
@@ -757,6 +891,57 @@ class MainWindow(QMainWindow):
         esc_action.setShortcut(QKeySequence("Escape"))
         esc_action.triggered.connect(lambda: self.showNormal() if self.isFullScreen() else None)
         self.addAction(esc_action)
+
+        # Receiver controls placed in the empty right side of the menu bar
+        self._receiver_corner = QWidget()
+        bar = QHBoxLayout(self._receiver_corner)
+        bar.setContentsMargins(6, 2, 6, 2)
+        bar.setSpacing(6)
+
+        mode_btn = QPushButton("모드 선택")
+        mode_btn.clicked.connect(lambda: self._switch_page(0))
+        bar.addWidget(mode_btn)
+
+        self._search_btn = QPushButton("주변 기기 검색")
+        self._search_btn.setObjectName("primaryBlue")
+        self._search_btn.clicked.connect(self._open_peer_search_modal)
+        bar.addWidget(self._search_btn)
+
+        self._host_input = QLineEdit()
+        self._host_input.setPlaceholderText(f"Mac IP (예: 192.168.0.10:{DEFAULT_PORT})")
+        self._host_input.setFixedWidth(210)
+        self._host_input.returnPressed.connect(self._connect_from_input)
+        bar.addWidget(self._host_input)
+
+        self._connect_btn = QPushButton("연결")
+        self._connect_btn.clicked.connect(self._toggle_connection)
+        bar.addWidget(self._connect_btn)
+
+        self._fit_btn = QPushButton("화면 맞춤")
+        self._fit_btn.clicked.connect(self._toggle_fill_mode)
+        bar.addWidget(self._fit_btn)
+
+        shot_btn = QPushButton("캡처")
+        shot_btn.clicked.connect(self._save_screenshot)
+        bar.addWidget(shot_btn)
+
+        self._mute_check = QCheckBox("음소거")
+        self._mute_check.toggled.connect(self._audio.set_muted)
+        bar.addWidget(self._mute_check)
+
+        self._volume_slider = QSlider(Qt.Orientation.Horizontal)
+        self._volume_slider.setRange(0, 100)
+        self._volume_slider.setValue(70)
+        self._volume_slider.setFixedWidth(74)
+        self._volume_slider.valueChanged.connect(lambda v: self._audio.set_volume(v / 100.0))
+        bar.addWidget(self._volume_slider)
+
+        fs_btn = QPushButton("전체화면")
+        fs_btn.clicked.connect(self._toggle_fullscreen)
+        bar.addWidget(fs_btn)
+
+        menubar.setCornerWidget(self._receiver_corner, Qt.Corner.TopRightCorner)
+        self._receiver_corner.setVisible(False)
 
     # --- Pages (Mode Selection / Receiver / Sender) ---
     def _build_pages(self) -> None:
@@ -861,93 +1046,16 @@ class MainWindow(QMainWindow):
     def _build_receiver_page(self) -> QWidget:
         page = QWidget()
         page.setObjectName("page")
-        root = QVBoxLayout(page)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
-
-        # Compact macOS-style top toolbar
-        toolbar = QFrame()
-        toolbar.setObjectName("toolbar")
-        bar = QHBoxLayout(toolbar)
-        bar.setContentsMargins(10, 7, 10, 7)
-        bar.setSpacing(8)
-
-        mode_btn = QPushButton("모드 선택")
-        mode_btn.clicked.connect(lambda: self._switch_page(0))
-        bar.addWidget(mode_btn)
-
-        self._search_btn = QPushButton("주변 기기 검색")
-        self._search_btn.setObjectName("primaryBlue")
-        self._search_btn.clicked.connect(self._start_peer_search)
-        bar.addWidget(self._search_btn)
-
-        self._host_input = QLineEdit()
-        self._host_input.setPlaceholderText(f"Mac IP 직접 입력 (예: 192.168.0.10:{DEFAULT_PORT})")
-        self._host_input.setMinimumWidth(200)
-        self._host_input.returnPressed.connect(self._connect_from_input)
-        bar.addWidget(self._host_input, 1)
-
-        self._connect_btn = QPushButton("연결")
-        self._connect_btn.clicked.connect(self._toggle_connection)
-        bar.addWidget(self._connect_btn)
-
-        self._fit_btn = QPushButton("Fit")
-        self._fit_btn.clicked.connect(self._toggle_fill_mode)
-        bar.addWidget(self._fit_btn)
-
-        shot_btn = QPushButton("캡처")
-        shot_btn.clicked.connect(self._save_screenshot)
-        bar.addWidget(shot_btn)
-
-        self._mute_check = QCheckBox("음소거")
-        self._mute_check.toggled.connect(self._audio.set_muted)
-        bar.addWidget(self._mute_check)
-
-        self._volume_slider = QSlider(Qt.Orientation.Horizontal)
-        self._volume_slider.setRange(0, 100)
-        self._volume_slider.setValue(70)
-        self._volume_slider.setFixedWidth(84)
-        self._volume_slider.valueChanged.connect(lambda v: self._audio.set_volume(v / 100.0))
-        bar.addWidget(self._volume_slider)
-
-        fs_btn = QPushButton("전체화면")
-        fs_btn.clicked.connect(self._toggle_fullscreen)
-        bar.addWidget(fs_btn)
-
-        root.addWidget(toolbar)
-
-        # Discovered peer list panel with per-row "연결" button
-        content = QVBoxLayout()
-        content.setContentsMargins(10, 8, 10, 8)
-        content.setSpacing(8)
-
-        self._peer_panel = QFrame()
-        self._peer_panel.setObjectName("peerPanel")
-        peer_layout = QVBoxLayout(self._peer_panel)
-        peer_layout.setContentsMargins(10, 8, 10, 8)
-        peer_layout.setSpacing(6)
-
-        peer_header = QHBoxLayout()
-        self._peer_header_label = QLabel("주변 송신 기기 (0대)")
-        self._peer_header_label.setStyleSheet("font-size: 12px; font-weight: bold; color: #d4d4d8;")
-        peer_header.addWidget(self._peer_header_label)
-        peer_header.addStretch(1)
-        self._peer_toggle_btn = QPushButton("숨기기")
-        self._peer_toggle_btn.clicked.connect(self._toggle_peer_list_visibility)
-        peer_header.addWidget(self._peer_toggle_btn)
-        peer_layout.addLayout(peer_header)
-
-        self._peer_list = QListWidget()
-        self._peer_list.setMaximumHeight(112)
-        self._peer_list.itemDoubleClicked.connect(self._connect_from_peer_item)
-        peer_layout.addWidget(self._peer_list)
-        content.addWidget(self._peer_panel)
+        content = QVBoxLayout(page)
+        content.setContentsMargins(6, 4, 6, 4)
+        content.setSpacing(4)
 
         self._video_label = VideoLabel()
         self._video_label.double_clicked.connect(self._toggle_fullscreen)
         content.addWidget(self._video_label, 1)
 
         footer = QHBoxLayout()
+        footer.setContentsMargins(4, 0, 4, 0)
         self._status_label = QLabel("대기 중")
         self._status_label.setObjectName("muted")
         self._stats_label = QLabel("")
@@ -955,8 +1063,6 @@ class MainWindow(QMainWindow):
         footer.addWidget(self._status_label, 1)
         footer.addWidget(self._stats_label)
         content.addLayout(footer)
-
-        root.addLayout(content, 1)
         return page
 
     def _build_sender_page(self) -> QWidget:
@@ -1044,6 +1150,7 @@ class MainWindow(QMainWindow):
             self._sender.stop()
         if index != 1 and self._connected:
             self._disconnect_receiver()
+        self._receiver_corner.setVisible(index == 1)
         self._stack.setCurrentIndex(index)
 
     def _toggle_receiver_sender(self) -> None:
@@ -1054,14 +1161,19 @@ class MainWindow(QMainWindow):
 
     def _open_search_from_menu(self) -> None:
         self._switch_page(1)
-        self._peer_list.setVisible(True)
-        self._peer_toggle_btn.setText("숨기기")
-        self._start_peer_search()
+        self._open_peer_search_modal()
 
-    def _toggle_peer_list_visibility(self) -> None:
-        visible = not self._peer_list.isVisible()
-        self._peer_list.setVisible(visible)
-        self._peer_toggle_btn.setText("숨기기" if visible else "펼치기")
+    def _open_peer_search_modal(self) -> None:
+        dialog = PeerSearchDialog(self)
+        self._search_dialog = dialog
+        dialog.search_requested.connect(self._start_peer_search)
+        dialog.peer_selected.connect(self._connect_peer)
+        dialog.update_peers(self._cached_peers)
+        dialog._on_search_clicked()
+        try:
+            dialog.exec()
+        finally:
+            self._search_dialog = None
 
     def _wire_signals(self) -> None:
         self._signals.status_changed.connect(self._status_label.setText)
@@ -1077,62 +1189,26 @@ class MainWindow(QMainWindow):
         self._signals.lan_search_finished.connect(self._on_lan_search_finished)
 
     def _start_peer_search(self) -> None:
-        self._peer_list.setVisible(True)
-        self._peer_toggle_btn.setText("숨기기")
-        self._search_btn.setEnabled(False)
-        self._search_btn.setText("검색 중...")
         self._status_label.setText("주변 Mac 송신 기기 검색 중... (Bonjour + LAN)")
         self._scanner.restart()
         self._scanner.scan_lan_async(DEFAULT_PORT)
 
     def _on_lan_search_finished(self, total: int) -> None:
-        self._search_btn.setEnabled(True)
-        self._search_btn.setText("주변 기기 검색")
+        if self._search_dialog is not None:
+            self._search_dialog.set_search_finished(total)
         if total > 0:
-            self._status_label.setText(f"검색 완료: {total}대 발견 · 목록의 [연결] 버튼을 눌러 바로 연결하세요.")
+            self._status_label.setText(f"검색 완료: {total}대 발견")
         else:
-            self._status_label.setText("검색 완료: 찾은 기기가 없습니다. Mac 송신 모드 실행 여부와 같은 Wi-Fi를 확인하세요.")
+            self._status_label.setText("검색 완료: 찾은 기기가 없습니다.")
 
     def _on_peers_updated(self, peers: list[PeerEntry]) -> None:
-        self._peer_header_label.setText(f"주변 송신 기기 ({len(peers)}대)")
-        self._peer_list.clear()
-        for peer in peers:
-            item = QListWidgetItem(self._peer_list)
-            item.setData(Qt.ItemDataRole.UserRole, peer)
-
-            row = QWidget()
-            row_layout = QHBoxLayout(row)
-            row_layout.setContentsMargins(8, 4, 8, 4)
-            row_layout.setSpacing(10)
-
-            text_col = QVBoxLayout()
-            text_col.setSpacing(1)
-            name_lbl = QLabel(peer.title)
-            name_lbl.setStyleSheet("font-size: 13px; font-weight: bold; color: #f4f4f5;")
-            sub_lbl = QLabel(peer.subtitle)
-            sub_lbl.setStyleSheet("font-size: 11px; color: #a0a0a8;")
-            text_col.addWidget(name_lbl)
-            text_col.addWidget(sub_lbl)
-            row_layout.addLayout(text_col, 1)
-
-            btn = QPushButton("연결")
-            btn.setObjectName("primaryBlue")
-            btn.setFixedWidth(72)
-            btn.clicked.connect(lambda _=False, p=peer: self._connect_peer(p))
-            row_layout.addWidget(btn)
-
-            item.setSizeHint(row.sizeHint())
-            self._peer_list.addItem(item)
-            self._peer_list.setItemWidget(item, row)
+        self._cached_peers = list(peers)
+        if self._search_dialog is not None:
+            self._search_dialog.update_peers(self._cached_peers)
 
     def _connect_peer(self, peer: PeerEntry) -> None:
         self._host_input.setText(f"{peer.host}:{peer.port}")
         self._start_connection(peer.host, peer.port)
-
-    def _connect_from_peer_item(self, item: QListWidgetItem) -> None:
-        peer = item.data(Qt.ItemDataRole.UserRole)
-        if isinstance(peer, PeerEntry):
-            self._connect_peer(peer)
 
     def _connect_from_input(self) -> None:
         raw = self._host_input.text().strip()
@@ -1212,7 +1288,7 @@ class MainWindow(QMainWindow):
     def _toggle_fill_mode(self) -> None:
         self._fill_mode = not self._fill_mode
         self._video_label.set_fill_mode(self._fill_mode)
-        self._fit_btn.setText("Fill" if self._fill_mode else "Fit")
+        self._fit_btn.setText("화면 채움" if self._fill_mode else "화면 맞춤")
 
     def _toggle_fullscreen(self) -> None:
         if self.isFullScreen():
