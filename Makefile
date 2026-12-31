@@ -1,7 +1,8 @@
 APP_NAME := ieum
 DISPLAY_NAME := 이음
-VERSION := 1.6.0
-SIGN_IDENTITY ?= -
+VERSION := 1.7.0
+AUTO_SIGN_IDENTITY := $(shell security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1)
+SIGN_IDENTITY ?= $(if $(AUTO_SIGN_IDENTITY),$(AUTO_SIGN_IDENTITY),-)
 ENTITLEMENTS := entitlements.plist
 NOTARY_PROFILE ?=
 ifeq ($(SIGN_IDENTITY),-)
@@ -54,10 +55,13 @@ icon:
 
 force-icon:
 	rm -f "$(ICON_ICNS)"
-	sips -s format tiff "$(ICON_SOURCE)" --out "$(ICON_TIFF)"
-	sleep 3
-	tiff2icns "$(ICON_TIFF)" "$(ICON_ICNS)"
-	test -s "$(ICON_ICNS)" || (sleep 2 && rm -f "$(ICON_ICNS)" && tiff2icns "$(ICON_TIFF)" "$(ICON_ICNS)")
+	rm -rf "$(ICONSET_TMP)"
+	mkdir -p "$(ICONSET_TMP)"
+	for spec in "16:icon_16x16.png" "32:icon_16x16@2x.png" "32:icon_32x32.png" "64:icon_32x32@2x.png" "128:icon_128x128.png" "256:icon_128x128@2x.png" "256:icon_256x256.png" "512:icon_256x256@2x.png" "512:icon_512x512.png" "1024:icon_512x512@2x.png"; do \
+		size="$${spec%%:*}"; name="$${spec#*:}"; \
+		sips -z "$$size" "$$size" "$(ICON_SOURCE)" --out "$(ICONSET_TMP)/$$name" >/dev/null; \
+	done
+	iconutil -c icns "$(ICONSET_TMP)" -o "$(ICON_ICNS)"
 	test -s "$(ICON_ICNS)"
 
 app: app-arm app-intel

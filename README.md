@@ -46,6 +46,12 @@ USB HDMI 캡처보드를 통해 다른 기기의 화면과 소리를 Mac에서 �
 
 ## 업데이트 내역
 
+### v1.7.0 (2027-01-01)
+
+- **시스템 환경설정 권한 유지 개선**: `Makefile`에서 설치된 `Developer ID Application` 서명 인증서를 자동 감지해 항상 동일한 Bundle ID·Team ID로 서명하도록 변경하여 앱 재설치/업데이트 후에도 권한 허용이 유지됨
+- **앱 아이콘 라운드 및 투명 배경 처리**: `icons/icon.svg` 벡터 원본 기준으로 라운드 코너와 외부 투명 영역(RGBA)이 적용된 아이콘(`icon.png`, `icon_128x128.png`, `icon.icns`) 생성 및 `iconutil` 기반 패키징 개선
+- **Wi-Fi 수신 모드 자동 검색 및 기기 선택 알림 추가**: 미연결 상태에서 주변 송신 기기를 자동 검색(네트워크 오류/절전 복귀 시 자동 재탐색 및 Bonjour 폴백)하고 알림 시트에서 대상 기기를 선택하면 즉시 연결되어 수신 시작
+
 ### v1.6.0 (2026-12-26)
 
 - **Apple Developer ID 서명 및 공증(Notarization) 적용**: Hardened Runtime, Secure Timestamp 및 카메라·마이크 권한 Entitlements(`entitlements.plist`)를 적용해 Gatekeeper 경고 없이 바로 실행 가능

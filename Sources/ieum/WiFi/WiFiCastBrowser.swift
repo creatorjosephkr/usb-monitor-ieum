@@ -6,13 +6,29 @@ final class WiFiCastBrowser {
 
     private let browserQueue = DispatchQueue(label: "ieum.wifi-browser")
     private var browser: NWBrowser?
+    private var retryWorkItem: DispatchWorkItem?
+    private var isActive = false
 
     deinit {
         stop()
     }
 
     func start() {
-        stop()
+        isActive = true
+        retryWorkItem?.cancel()
+        retryWorkItem = nil
+        startBrowserInstance()
+    }
+
+    func stop() {
+        isActive = false
+        retryWorkItem?.cancel()
+        retryWorkItem = nil
+        cancelBrowser()
+    }
+
+    private func startBrowserInstance() {
+        cancelBrowser()
 
         let parameters = NWParameters()
         parameters.includePeerToPeer = false
@@ -33,10 +49,17 @@ final class WiFiCastBrowser {
         }
 
         newBrowser.stateUpdateHandler = { [weak self] state in
-            if case .failed = state {
+            guard let self else { return }
+            switch state {
+            case .failed:
                 DispatchQueue.main.async {
-                    self?.onPeersChanged?([])
+                    self.onPeersChanged?([])
                 }
+                self.scheduleRetry()
+            case .waiting:
+                self.scheduleRetry(delay: 3.0)
+            default:
+                break
             }
         }
 
@@ -44,7 +67,18 @@ final class WiFiCastBrowser {
         newBrowser.start(queue: browserQueue)
     }
 
-    func stop() {
+    private func scheduleRetry(delay: TimeInterval = 2.0) {
+        guard isActive, retryWorkItem == nil else { return }
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.isActive else { return }
+            self.retryWorkItem = nil
+            self.startBrowserInstance()
+        }
+        retryWorkItem = item
+        browserQueue.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    private func cancelBrowser() {
         browser?.browseResultsChangedHandler = nil
         browser?.stateUpdateHandler = nil
         browser?.cancel()

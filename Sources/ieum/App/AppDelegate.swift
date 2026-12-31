@@ -49,6 +49,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
     private var autoStartRemainingSeconds: Int = 0
     private var pendingAutoStartMode: AutoStartMode = .none
     private var wifiReconnectTimer: Timer?
+    private var wifiDiscoveryTimer: Timer?
+    private var isWiFiPeerAlertPresented = false
+    private var dismissedWiFiPromptPeerIDs: Set<String> = []
+    private var isWiFiReconnecting = false
+    private var lastWiFiBrowserRestartTime: Date = .distantPast
     private var assetWriter: AVAssetWriter?
     private var assetWriterInput: AVAssetWriterInput?             // 비디오 트랙
     private var assetWriterAudioInput: AVAssetWriterInput?        // 오디오 트랙
@@ -195,6 +200,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
                 self.reloadReceiverPopup()
             }
         }
+
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.appMode == .receiver, self.activeWiFiPeer == nil else { return }
+            self.dismissedWiFiPromptPeerIDs.removeAll()
+            self.lastWiFiBrowserRestartTime = Date()
+            self.wifiBrowser.start()
+        }
     }
 
     /// HDMI 캡처보드인지 판별 (아이폰/아이패드 연속성 카메라 제외)
@@ -260,21 +276,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
             return
         }
 
-        if AutoStartSettings.shared.autoConnectWiFiReceiver,
+        if isWiFiReconnecting,
+           AutoStartSettings.shared.autoConnectWiFiReceiver,
            !session.isRunning,
            !wifiPeers.isEmpty {
             let preferredName = AutoStartSettings.shared.lastWiFiPeerName
-            let targetPeer = wifiPeers.first(where: { $0.name == preferredName }) ?? wifiPeers.first
-            if let targetPeer,
+            if let preferredName,
+               let targetPeer = wifiPeers.first(where: { $0.name == preferredName }),
                let idx = receiverSources.firstIndex(where: {
                    if case .wifi(let peer) = $0 { return peer.id == targetPeer.id }
                    return false
                }) {
+                isWiFiReconnecting = false
                 devicePopup.selectItem(at: idx + 1)
                 placeholderView.isHidden = true
                 startSelectedReceiverSource()
                 return
             }
+        }
+
+        if !session.isRunning && activeWiFiPeer == nil && !wifiPeers.isEmpty {
+            devicePopup.selectItem(at: 0)
+            placeholderView.isHidden = false
+            statusLabel.stringValue = "주변 Wi-Fi 송신 기기 \(wifiPeers.count)대 발견"
+            presentWiFiPeerDiscoveryAlertIfNeeded()
+            return
         }
 
         if receiverSources.count == 1 {
@@ -446,6 +472,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
 
         if appMode == .receiver && mode != .receiver {
             stopWiFiReconnectTimer()
+            stopWiFiDiscoveryTimer()
+            isWiFiReconnecting = false
+            dismissedWiFiPromptPeerIDs.removeAll()
             stopRecordingIfNeeded()
             disconnectWiFiPeer()
             stopUSBCapture()
@@ -498,7 +527,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
             modeSwitchButton.isHidden = false
             modeSwitchButton.toolTip = "모드 선택 화면 (Cmd+Shift+M)"
             window.title = "이음(ieum) — 수신 모드"
+            dismissedWiFiPromptPeerIDs.removeAll()
+            isWiFiReconnecting = false
+            lastWiFiBrowserRestartTime = Date()
             wifiBrowser.start()
+            startWiFiDiscoveryTimer()
             if !didCheckReceiverPermissions {
                 didCheckReceiverPermissions = true
                 checkCameraPermission()
@@ -933,6 +966,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
     @objc private func quitApp() {
         cancelAutoStartTimer()
         stopWiFiReconnectTimer()
+        stopWiFiDiscoveryTimer()
         stopRecordingIfNeeded()
         audioMonitor.stop()
         wifiReceiver?.disconnect()
@@ -1294,10 +1328,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
             self.disconnectWiFiPeer()
             self.placeholderView.isHidden = false
             self.placeholderView.reload()
-            if self.appMode == .receiver && AutoStartSettings.shared.autoConnectWiFiReceiver {
-                self.statusLabel.stringValue = "Wi-Fi 송신 Mac 재연결 대기 중..."
+            if self.appMode == .receiver {
+                self.isWiFiReconnecting = AutoStartSettings.shared.autoConnectWiFiReceiver
+                self.statusLabel.stringValue = AutoStartSettings.shared.autoConnectWiFiReceiver
+                    ? "Wi-Fi 송신 Mac 재연결 대기 중..."
+                    : (reason ?? "Wi-Fi 연결 종료")
+                self.dismissedWiFiPromptPeerIDs.removeAll()
                 self.reloadReceiverPopup()
-                self.startWiFiReconnectTimer()
+                if AutoStartSettings.shared.autoConnectWiFiReceiver {
+                    self.startWiFiReconnectTimer()
+                }
+                self.startWiFiDiscoveryTimer()
             } else {
                 self.statusLabel.stringValue = reason ?? "Wi-Fi 연결 종료"
                 self.reloadReceiverPopup()
@@ -1328,6 +1369,113 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
     private func stopWiFiReconnectTimer() {
         wifiReconnectTimer?.invalidate()
         wifiReconnectTimer = nil
+    }
+
+    private func startWiFiDiscoveryTimer() {
+        stopWiFiDiscoveryTimer()
+        wifiDiscoveryTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+            guard let self,
+                  self.appMode == .receiver else {
+                self?.stopWiFiDiscoveryTimer()
+                return
+            }
+            guard self.activeWiFiPeer == nil, !self.session.isRunning else {
+                return
+            }
+            if self.wifiPeers.isEmpty {
+                if Date().timeIntervalSince(self.lastWiFiBrowserRestartTime) >= 8.0 {
+                    self.lastWiFiBrowserRestartTime = Date()
+                    self.wifiBrowser.start()
+                }
+            } else {
+                self.presentWiFiPeerDiscoveryAlertIfNeeded()
+            }
+        }
+    }
+
+    private func stopWiFiDiscoveryTimer() {
+        wifiDiscoveryTimer?.invalidate()
+        wifiDiscoveryTimer = nil
+    }
+
+    private func presentWiFiPeerDiscoveryAlertIfNeeded() {
+        guard appMode == .receiver,
+              activeWiFiPeer == nil,
+              !session.isRunning,
+              !isWiFiPeerAlertPresented,
+              !wifiPeers.isEmpty else {
+            return
+        }
+
+        let currentPeerIDs = Set(wifiPeers.map(\.id))
+        guard !currentPeerIDs.isSubset(of: dismissedWiFiPromptPeerIDs) else {
+            return
+        }
+
+        let peersSnapshot = wifiPeers
+        isWiFiPeerAlertPresented = true
+
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "주변 Wi-Fi 송신 기기를 찾았어요"
+
+        if peersSnapshot.count <= 3 {
+            alert.informativeText = "연결할 송신 기기를 선택하면 바로 수신을 시작합니다."
+            for peer in peersSnapshot {
+                alert.addButton(withTitle: peer.displayTitle.replacingOccurrences(of: "[Wi-Fi] ", with: ""))
+            }
+            alert.addButton(withTitle: "나중에")
+
+            alert.beginSheetModal(for: window) { [weak self] response in
+                guard let self else { return }
+                self.isWiFiPeerAlertPresented = false
+                let buttonIndex = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+                if peersSnapshot.indices.contains(buttonIndex) {
+                    let chosen = peersSnapshot[buttonIndex]
+                    self.connectToDiscoveredWiFiPeer(chosen)
+                } else {
+                    self.dismissedWiFiPromptPeerIDs.formUnion(peersSnapshot.map(\.id))
+                }
+            }
+        } else {
+            alert.informativeText = "연결할 송신 기기를 목록에서 선택한 뒤 '연결'을 누르세요."
+            let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 320, height: 26), pullsDown: false)
+            for peer in peersSnapshot {
+                picker.addItem(withTitle: peer.displayTitle.replacingOccurrences(of: "[Wi-Fi] ", with: ""))
+            }
+            alert.accessoryView = picker
+            alert.addButton(withTitle: "연결")
+            alert.addButton(withTitle: "나중에")
+
+            alert.beginSheetModal(for: window) { [weak self] response in
+                guard let self else { return }
+                self.isWiFiPeerAlertPresented = false
+                if response == .alertFirstButtonReturn {
+                    let idx = picker.indexOfSelectedItem
+                    if peersSnapshot.indices.contains(idx) {
+                        self.connectToDiscoveredWiFiPeer(peersSnapshot[idx])
+                    }
+                } else {
+                    self.dismissedWiFiPromptPeerIDs.formUnion(peersSnapshot.map(\.id))
+                }
+            }
+        }
+    }
+
+    private func connectToDiscoveredWiFiPeer(_ peer: WiFiCastPeer) {
+        dismissedWiFiPromptPeerIDs.removeAll()
+        isWiFiReconnecting = false
+        stopWiFiReconnectTimer()
+
+        if let idx = receiverSources.firstIndex(where: {
+            if case .wifi(let existing) = $0 { return existing.id == peer.id }
+            return false
+        }) {
+            devicePopup.selectItem(at: idx + 1)
+        }
+        placeholderView.isHidden = true
+        stopUSBCapture()
+        connectWiFiPeer(peer)
     }
 
     private func disconnectWiFiPeer() {

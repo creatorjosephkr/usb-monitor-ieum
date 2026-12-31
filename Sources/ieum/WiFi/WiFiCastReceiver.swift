@@ -23,6 +23,8 @@ final class WiFiCastReceiver {
     private var isClosed = false
     private var readBuffer = Data()
     private var lastKeyframeRequestTime: CFAbsoluteTime = 0
+    private var activePeer: WiFiCastPeer?
+    private var didFallbackToBonjour = false
 
     deinit {
         disconnect()
@@ -31,25 +33,29 @@ final class WiFiCastReceiver {
     func connect(to peer: WiFiCastPeer) {
         disconnect()
 
+        activePeer = peer
+        didFallbackToBonjour = false
         isClosed = false
         awaitingKeyframe = true
         didDeliverFirstFrame = false
         lastKeyframeRequestTime = 0
         readBuffer.removeAll(keepingCapacity: false)
 
+        if let ip = peer.ipAddress,
+           let portNum = peer.port,
+           let nwPort = NWEndpoint.Port(rawValue: portNum) {
+            startConnection(to: .hostPort(host: NWEndpoint.Host(ip), port: nwPort), peer: peer)
+        } else {
+            didFallbackToBonjour = true
+            startConnection(to: peer.endpoint, peer: peer)
+        }
+    }
+
+    private func startConnection(to targetEndpoint: NWEndpoint, peer: WiFiCastPeer) {
         let tcpOptions = NWProtocolTCP.Options()
         tcpOptions.noDelay = true
         let parameters = NWParameters(tls: nil, tcp: tcpOptions)
         parameters.includePeerToPeer = false
-
-        let targetEndpoint: NWEndpoint
-        if let ip = peer.ipAddress,
-           let portNum = peer.port,
-           let nwPort = NWEndpoint.Port(rawValue: portNum) {
-            targetEndpoint = .hostPort(host: NWEndpoint.Host(ip), port: nwPort)
-        } else {
-            targetEndpoint = peer.endpoint
-        }
 
         let newConnection = NWConnection(to: targetEndpoint, using: parameters)
         connection = newConnection
@@ -72,7 +78,16 @@ final class WiFiCastReceiver {
                     self.onStateChanged?("\(peer.name) 연결 대기: \(error.localizedDescription)")
                 }
             case .failed(let error):
-                self.handleDisconnect(reason: "Wi-Fi 연결 오류: \(error.localizedDescription)")
+                if !self.didFallbackToBonjour, !self.isClosed, let activePeer = self.activePeer {
+                    self.didFallbackToBonjour = true
+                    self.connection?.stateUpdateHandler = nil
+                    self.connection?.cancel()
+                    self.connection = nil
+                    self.readBuffer.removeAll(keepingCapacity: false)
+                    self.startConnection(to: activePeer.endpoint, peer: activePeer)
+                } else {
+                    self.handleDisconnect(reason: "Wi-Fi 연결 오류: \(error.localizedDescription)")
+                }
             case .cancelled:
                 break
             default:
