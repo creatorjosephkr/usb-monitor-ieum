@@ -16,10 +16,12 @@ private enum ReceiverSource {
     case wifi(WiFiCastPeer)
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate,
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     AVCaptureVideoDataOutputSampleBufferDelegate,
     AVCaptureAudioDataOutputSampleBufferDelegate {
     private let githubLatestReleaseURL = URL(string: "https://api.github.com/repos/creatorjosephkr/usb-monitor-ieum/releases/latest")!
+    private let developerBlogURL = URL(string: "https://blog.naver.com/josephk1010")!
+    private let githubRepoURL = URL(string: "https://github.com/creatorjosephkr/usb-monitor-ieum")!
     private let session = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "ieum.capture-session")
     private let videoOutputQueue = DispatchQueue(label: "ieum.video-output")
@@ -80,6 +82,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
     private let modeSelectionView = ModeSelectionView(frame: .zero)
     private let wifiSenderView = WiFiSenderView(frame: .zero)
     private let devicePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let deviceMenu = NSMenu(title: "연결 장치 선택")
+    private let presetMenu = NSMenu(title: "화질 변경")
+    private let controlMenu = NSMenu(title: "제어")
+    private var menuCaptureItem: NSMenuItem?
+    private var menuRecordItem: NSMenuItem?
     private let presetPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let statusLabel = NSTextField(labelWithString: "캡처보드를 선택해")
     private let captureStatusLabel = NSTextField(labelWithString: "")
@@ -117,6 +124,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
         // 앱 메뉴
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "이음 소개", action: #selector(showAbout), keyEquivalent: "")
+        appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(withTitle: "개발자 블로그", action: #selector(openDeveloperBlog), keyEquivalent: "")
+        appMenu.addItem(withTitle: "개발자 GitHub 저장소", action: #selector(openGitHubRepo), keyEquivalent: "")
+        appMenu.addItem(withTitle: "개발자 후원하기", action: #selector(showDonation), keyEquivalent: "")
+        appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(withTitle: "이음(ieum) 종료", action: #selector(quitApp), keyEquivalent: "q")
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
@@ -143,7 +156,153 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
         viewMenuItem.submenu = viewMenu
         mainMenu.addItem(viewMenuItem)
 
+        // 제어(Control) 메뉴
+        let controlMenuItem = NSMenuItem()
+        controlMenu.delegate = self
+
+        let deviceSelectItem = NSMenuItem(title: "연결 장치 선택", action: nil, keyEquivalent: "")
+        deviceMenu.delegate = self
+        deviceSelectItem.submenu = deviceMenu
+        controlMenu.addItem(deviceSelectItem)
+
+        let searchTargetsItem = NSMenuItem(
+            title: "연결 대상 검색",
+            action: #selector(searchTargetsFromMenu),
+            keyEquivalent: ""
+        )
+        controlMenu.addItem(searchTargetsItem)
+
+        let toggleModeItem = NSMenuItem(
+            title: "수신/송신모드 전환",
+            action: #selector(toggleReceiverSenderMode),
+            keyEquivalent: ""
+        )
+        controlMenu.addItem(toggleModeItem)
+
+        controlMenu.addItem(NSMenuItem.separator())
+
+        let presetSelectItem = NSMenuItem(title: "화질 변경", action: nil, keyEquivalent: "")
+        presetMenu.delegate = self
+        presetSelectItem.submenu = presetMenu
+        controlMenu.addItem(presetSelectItem)
+
+        controlMenu.addItem(NSMenuItem.separator())
+
+        let captureItem = NSMenuItem(
+            title: "화면 캡처",
+            action: #selector(captureFrame),
+            keyEquivalent: ""
+        )
+        controlMenu.addItem(captureItem)
+        menuCaptureItem = captureItem
+
+        let recordItem = NSMenuItem(
+            title: "영상 녹화",
+            action: #selector(toggleRecordingFromMenu),
+            keyEquivalent: ""
+        )
+        controlMenu.addItem(recordItem)
+        menuRecordItem = recordItem
+
+        controlMenuItem.submenu = controlMenu
+        mainMenu.addItem(controlMenuItem)
+
         NSApp.mainMenu = mainMenu
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === deviceMenu {
+            deviceMenu.removeAllItems()
+            if receiverSources.isEmpty {
+                let emptyItem = NSMenuItem(title: "연결 가능한 장치 없음", action: nil, keyEquivalent: "")
+                emptyItem.isEnabled = false
+                deviceMenu.addItem(emptyItem)
+                return
+            }
+            let selectedPopupIndex = devicePopup.indexOfSelectedItem
+            for (index, source) in receiverSources.enumerated() {
+                let title: String
+                switch source {
+                case .usb(let device):
+                    title = device.localizedName
+                case .wifi(let peer):
+                    title = peer.displayTitle
+                }
+                let item = NSMenuItem(
+                    title: title,
+                    action: #selector(selectDeviceFromMenu(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.tag = index
+                item.state = (selectedPopupIndex == index + 1) ? .on : .off
+                deviceMenu.addItem(item)
+            }
+        } else if menu === presetMenu {
+            presetMenu.removeAllItems()
+            let selectedIndex = presetPopup.indexOfSelectedItem
+            let isUSBMode = activeWiFiPeer == nil
+            for (index, preset) in CapturePreset.all.enumerated() {
+                let item = NSMenuItem(
+                    title: preset.title,
+                    action: #selector(selectPresetFromMenu(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.tag = index
+                item.state = (selectedIndex == index) ? .on : .off
+                item.isEnabled = isUSBMode
+                presetMenu.addItem(item)
+            }
+        } else if menu === controlMenu {
+            menuCaptureItem?.isEnabled = isSourceActive
+            menuRecordItem?.title = isRecording ? "녹화 중단" : "영상 녹화"
+            menuRecordItem?.isEnabled = isRecording || isSourceActive
+        }
+    }
+
+    @objc private func selectDeviceFromMenu(_ sender: NSMenuItem) {
+        let targetPopupIndex = sender.tag + 1
+        guard targetPopupIndex > 0, targetPopupIndex < devicePopup.numberOfItems else {
+            return
+        }
+        if appMode != .receiver {
+            switchMode(to: .receiver)
+        }
+        devicePopup.selectItem(at: targetPopupIndex)
+        deviceSelectionChanged()
+    }
+
+    @objc private func selectPresetFromMenu(_ sender: NSMenuItem) {
+        guard activeWiFiPeer == nil, sender.tag >= 0, sender.tag < presetPopup.numberOfItems else {
+            return
+        }
+        presetPopup.selectItem(at: sender.tag)
+        presetSelectionChanged()
+    }
+
+    @objc private func searchTargetsFromMenu() {
+        if appMode != .receiver {
+            switchMode(to: .receiver)
+        }
+        presentWiFiPeerSearchModal()
+    }
+
+    @objc private func toggleReceiverSenderMode() {
+        switch appMode {
+        case .receiver:
+            switchMode(to: .sender)
+        case .sender, .modeSelection:
+            switchMode(to: .receiver)
+        }
+    }
+
+    @objc private func toggleRecordingFromMenu() {
+        if isRecording {
+            stopRecording()
+        } else {
+            startRecording()
+        }
     }
 
     @objc private func toggleFullScreen() {
@@ -1041,10 +1200,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
         } catch {}
     }
 
+    @objc private func showAbout() {
+        guard let contentView = window.contentView else { return }
+        contentView.subviews.filter { $0 is AboutPanel }.forEach { $0.removeFromSuperview() }
+        let panel = AboutPanel()
+        panel.center(in: window)
+        contentView.addSubview(panel)
+    }
+
+    @objc private func openDeveloperBlog() {
+        NSWorkspace.shared.open(developerBlogURL)
+    }
+
+    @objc private func openGitHubRepo() {
+        NSWorkspace.shared.open(githubRepoURL)
+    }
+
     @objc private func showDonation() {
+        guard let contentView = window.contentView else { return }
+        contentView.subviews.filter { $0 is DonationPanel }.forEach { $0.removeFromSuperview() }
         let panel = DonationPanel()
         panel.center(in: window)
-        window.contentView?.addSubview(panel)
+        contentView.addSubview(panel)
     }
 
     private var isSourceActive: Bool {
