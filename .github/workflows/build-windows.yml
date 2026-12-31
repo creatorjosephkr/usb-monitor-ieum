@@ -1,0 +1,86 @@
+name: Build Windows EXE
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to upload assets to (e.g. v1.8.0)'
+        required: false
+        default: 'v1.8.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version tag
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.tag }}" -ne "") {
+            $tag = "${{ inputs.tag }}"
+          } elseif ("${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+          } else {
+            $tag = "v1.8.0"
+          }
+          $version = $tag.TrimStart('v')
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+          echo "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: windows-viewer/requirements.txt
+
+      - name: Install dependencies
+        working-directory: windows-viewer
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build portable EXE with PyInstaller
+        working-directory: windows-viewer
+        run: |
+          pyinstaller --noconfirm --onefile --windowed `
+            --name "ieum-viewer" `
+            --collect-all av `
+            ieum_viewer.py
+
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Build Windows installer EXE
+        working-directory: windows-viewer
+        run: |
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" `
+            /DMyAppVersion=${{ steps.ver.outputs.version }} `
+            installer.iss
+          Copy-Item "dist\ieum-viewer.exe" "dist\ieum-viewer-${{ steps.ver.outputs.tag }}.exe"
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ieum-windows-${{ steps.ver.outputs.tag }}
+          path: |
+            windows-viewer/dist/ieum-viewer-${{ steps.ver.outputs.tag }}.exe
+            windows-viewer/dist/ieum-windows-setup-v${{ steps.ver.outputs.version }}.exe
+
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ steps.ver.outputs.tag }}" `
+            "windows-viewer/dist/ieum-viewer-${{ steps.ver.outputs.tag }}.exe" `
+            "windows-viewer/dist/ieum-windows-setup-v${{ steps.ver.outputs.version }}.exe" `
+            --clobber
