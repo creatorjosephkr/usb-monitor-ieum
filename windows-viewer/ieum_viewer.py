@@ -19,6 +19,7 @@ from PySide6.QtGui import QAction, QImage, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QComboBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -28,6 +29,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSlider,
     QSizePolicy,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -45,6 +47,7 @@ from ieum_protocol import (
     encode_packet,
     parameter_sets_to_annexb,
 )
+from ieum_sender import SENDER_PRESETS, IeumSenderServer, list_monitors
 
 try:
     import sounddevice as sd
@@ -162,6 +165,8 @@ class ReceiverSignals(QObject):
     stats_updated = Signal(str)
     disconnected = Signal(str)
     peers_updated = Signal(list)
+    sender_state_changed = Signal(bool, str)
+    sender_clients_changed = Signal(int)
 
 
 class BonjourScanner:
@@ -481,16 +486,21 @@ class VideoLabel(QLabel):
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("이음 (ieum) Windows 뷰어")
+        self.setWindowTitle("이음 (ieum) Windows")
         self.resize(1280, 760)
         self.setStyleSheet(
             """
             QMainWindow, QWidget { background-color: #18181b; color: #f4f4f5; }
-            QLineEdit, QListWidget { background-color: #27272a; border: 1px solid #3f3f46; border-radius: 6px; padding: 5px; }
+            QLineEdit, QListWidget, QComboBox { background-color: #27272a; border: 1px solid #3f3f46; border-radius: 6px; padding: 5px; }
             QPushButton { background-color: #3f3f46; border: none; border-radius: 6px; padding: 6px 12px; color: #f4f4f5; }
             QPushButton:hover { background-color: #52525b; }
             QPushButton#primary { background-color: #2563eb; }
             QPushButton#primary:hover { background-color: #1d4ed8; }
+            QPushButton#danger { background-color: #dc2626; }
+            QPushButton#danger:hover { background-color: #b91c1c; }
+            QTabWidget::pane { border: 1px solid #3f3f46; border-radius: 6px; }
+            QTabBar::tab { background: #27272a; color: #a1a1aa; padding: 8px 18px; border-top-left-radius: 6px; border-top-right-radius: 6px; margin-right: 2px; }
+            QTabBar::tab:selected { background: #3f3f46; color: #f4f4f5; font-weight: bold; }
             QLabel#status { color: #a1a1aa; font-size: 12px; }
             """
         )
@@ -499,6 +509,10 @@ class MainWindow(QMainWindow):
         self._audio = AudioPlayer()
         self._worker = IeumReceiverWorker(self._signals, self._audio)
         self._scanner = BonjourScanner(self._signals)
+        self._sender = IeumSenderServer(
+            on_state=lambda running, msg: self._signals.sender_state_changed.emit(running, msg),
+            on_clients=lambda count: self._signals.sender_clients_changed.emit(count),
+        )
         self._connected = False
         self._fill_mode = False
 
@@ -507,12 +521,14 @@ class MainWindow(QMainWindow):
         self._scanner.start()
 
     def _build_ui(self) -> None:
-        root = QWidget()
-        layout = QVBoxLayout(root)
+        tabs = QTabWidget()
+
+        # --- Tab 1: Receiver (Mac -> Windows) ---
+        receiver_tab = QWidget()
+        layout = QVBoxLayout(receiver_tab)
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(8)
 
-        # Top connection bar
         bar = QHBoxLayout()
         bar.setSpacing(8)
 
@@ -551,7 +567,6 @@ class MainWindow(QMainWindow):
 
         layout.addLayout(bar)
 
-        # Peer list (Bonjour discovery)
         self._peer_list = QListWidget()
         self._peer_list.setMaximumHeight(92)
         self._peer_list.itemDoubleClicked.connect(self._connect_from_peer_item)
@@ -559,12 +574,10 @@ class MainWindow(QMainWindow):
             self._peer_list.addItem("자동 검색 비활성화 (zeroconf 미설치) — 위 입력란에 Mac IP를 직접 입력하세요.")
         layout.addWidget(self._peer_list)
 
-        # Video canvas
         self._video_label = VideoLabel()
         self._video_label.double_clicked.connect(self._toggle_fullscreen)
         layout.addWidget(self._video_label, 1)
 
-        # Bottom status bar
         footer = QHBoxLayout()
         self._status_label = QLabel("대기 중")
         self._status_label.setObjectName("status")
@@ -574,9 +587,63 @@ class MainWindow(QMainWindow):
         footer.addWidget(self._stats_label)
         layout.addLayout(footer)
 
-        self.setCentralWidget(root)
+        tabs.addTab(receiver_tab, "수신 모드 (Mac → Windows)")
 
-        # Keyboard shortcuts
+        # --- Tab 2: Sender (Windows -> Mac) ---
+        sender_tab = QWidget()
+        s_layout = QVBoxLayout(sender_tab)
+        s_layout.setContentsMargins(24, 24, 24, 24)
+        s_layout.setSpacing(14)
+
+        s_title = QLabel("Windows 화면을 Mac의 이음(ieum) 앱으로 송신합니다.")
+        s_title.setStyleSheet("font-size: 16px; font-weight: bold;")
+        s_layout.addWidget(s_title)
+
+        s_desc = QLabel(
+            "공유 시작을 누르면 같은 Wi-Fi의 Mac 이음 수신 모드 장치 목록에 자동으로 표시됩니다.\n"
+            "(포트: 52525 · Bonjour: _ieum-cast._tcp)"
+        )
+        s_desc.setObjectName("status")
+        s_layout.addWidget(s_desc)
+
+        self._monitor_combo = QComboBox()
+        monitors = list_monitors()
+        if monitors:
+            for idx, label in monitors:
+                self._monitor_combo.addItem(label, idx)
+        else:
+            self._monitor_combo.addItem("모니터 1 (mss 미설치)", 1)
+        s_layout.addWidget(QLabel("공유할 모니터"))
+        s_layout.addWidget(self._monitor_combo)
+
+        self._preset_combo = QComboBox()
+        for preset in SENDER_PRESETS:
+            self._preset_combo.addItem(preset.title, preset)
+        s_layout.addWidget(QLabel("화질 프리셋"))
+        s_layout.addWidget(self._preset_combo)
+
+        self._sender_audio_check = QCheckBox("마이크/오디오 입력 함께 공유 (48kHz 스테레오)")
+        s_layout.addWidget(self._sender_audio_check)
+
+        self._sender_toggle_btn = QPushButton("공유 시작")
+        self._sender_toggle_btn.setObjectName("primary")
+        self._sender_toggle_btn.setFixedHeight(40)
+        self._sender_toggle_btn.clicked.connect(self._toggle_sender)
+        s_layout.addWidget(self._sender_toggle_btn)
+
+        self._sender_status_label = QLabel("송신 대기 중")
+        self._sender_status_label.setObjectName("status")
+        s_layout.addWidget(self._sender_status_label)
+
+        self._sender_clients_label = QLabel("연결된 수신 기기: 0대")
+        self._sender_clients_label.setObjectName("status")
+        s_layout.addWidget(self._sender_clients_label)
+
+        s_layout.addStretch(1)
+        tabs.addTab(sender_tab, "송신 모드 (Windows → Mac)")
+
+        self.setCentralWidget(tabs)
+
         fs_action = QAction(self)
         fs_action.setShortcut(QKeySequence("F11"))
         fs_action.triggered.connect(self._toggle_fullscreen)
@@ -599,6 +666,35 @@ class MainWindow(QMainWindow):
         self._signals.metadata_received.connect(self._on_metadata)
         self._signals.disconnected.connect(self._on_disconnected)
         self._signals.peers_updated.connect(self._on_peers_updated)
+        self._signals.sender_state_changed.connect(self._on_sender_state_changed)
+        self._signals.sender_clients_changed.connect(
+            lambda count: self._sender_clients_label.setText(f"연결된 수신 기기: {count}대")
+        )
+
+    def _toggle_sender(self) -> None:
+        if self._sender.is_running:
+            self._sender.stop()
+        else:
+            monitor_index = int(self._monitor_combo.currentData() or 1)
+            preset = self._preset_combo.currentData() or SENDER_PRESETS[0]
+            audio_enabled = self._sender_audio_check.isChecked()
+            self._sender.start(
+                monitor_index=monitor_index,
+                preset=preset,
+                audio_enabled=audio_enabled,
+                port=DEFAULT_PORT,
+            )
+
+    def _on_sender_state_changed(self, running: bool, message: str) -> None:
+        self._sender_status_label.setText(message)
+        if running:
+            self._sender_toggle_btn.setText("공유 중단")
+            self._sender_toggle_btn.setObjectName("danger")
+        else:
+            self._sender_toggle_btn.setText("공유 시작")
+            self._sender_toggle_btn.setObjectName("primary")
+        self._sender_toggle_btn.style().unpolish(self._sender_toggle_btn)
+        self._sender_toggle_btn.style().polish(self._sender_toggle_btn)
 
     def _on_metadata(self, hello: HelloPayload) -> None:
         audio_text = "소리 ON" if hello.audio_enabled else "소리 OFF"
@@ -680,6 +776,7 @@ class MainWindow(QMainWindow):
             self._status_label.setText(f"캡처 저장: {path}")
 
     def closeEvent(self, event) -> None:
+        self._sender.stop()
         self._worker.disconnect()
         self._scanner.stop()
         super().closeEvent(event)
