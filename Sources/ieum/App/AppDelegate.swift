@@ -50,8 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
     private var pendingAutoStartMode: AutoStartMode = .none
     private var wifiReconnectTimer: Timer?
     private var wifiDiscoveryTimer: Timer?
-    private var isWiFiPeerAlertPresented = false
-    private var dismissedWiFiPromptPeerIDs: Set<String> = []
+    private var wifiPeerSearchController: WiFiPeerSearchWindowController?
     private var isWiFiReconnecting = false
     private var lastWiFiBrowserRestartTime: Date = .distantPast
     private var assetWriter: AVAssetWriter?
@@ -207,7 +206,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
             queue: .main
         ) { [weak self] _ in
             guard let self, self.appMode == .receiver, self.activeWiFiPeer == nil else { return }
-            self.dismissedWiFiPromptPeerIDs.removeAll()
             self.lastWiFiBrowserRestartTime = Date()
             self.wifiBrowser.start()
         }
@@ -299,7 +297,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
             devicePopup.selectItem(at: 0)
             placeholderView.isHidden = false
             statusLabel.stringValue = "주변 Wi-Fi 송신 기기 \(wifiPeers.count)대 발견"
-            presentWiFiPeerDiscoveryAlertIfNeeded()
+            wifiPeerSearchController?.updatePeers(wifiPeers)
             return
         }
 
@@ -412,6 +410,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
         wifiBrowser.onPeersChanged = { [weak self] peers in
             guard let self else { return }
             self.wifiPeers = peers
+            self.wifiPeerSearchController?.updatePeers(peers)
             if self.appMode == .receiver {
                 self.reloadReceiverPopup()
             }
@@ -473,8 +472,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
         if appMode == .receiver && mode != .receiver {
             stopWiFiReconnectTimer()
             stopWiFiDiscoveryTimer()
+            dismissWiFiPeerSearchModal()
             isWiFiReconnecting = false
-            dismissedWiFiPromptPeerIDs.removeAll()
             stopRecordingIfNeeded()
             disconnectWiFiPeer()
             stopUSBCapture()
@@ -527,17 +526,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
             modeSwitchButton.isHidden = false
             modeSwitchButton.toolTip = "모드 선택 화면 (Cmd+Shift+M)"
             window.title = "이음(ieum) — 수신 모드"
-            dismissedWiFiPromptPeerIDs.removeAll()
             isWiFiReconnecting = false
             lastWiFiBrowserRestartTime = Date()
-            wifiBrowser.start()
-            startWiFiDiscoveryTimer()
             if !didCheckReceiverPermissions {
                 didCheckReceiverPermissions = true
                 checkCameraPermission()
             } else {
                 reloadDevices()
             }
+            presentWiFiPeerSearchModal()
         case .sender:
             placeholderView.isHidden = true
             modeSwitchButton.isHidden = false
@@ -1333,7 +1330,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
                 self.statusLabel.stringValue = AutoStartSettings.shared.autoConnectWiFiReceiver
                     ? "Wi-Fi 송신 Mac 재연결 대기 중..."
                     : (reason ?? "Wi-Fi 연결 종료")
-                self.dismissedWiFiPromptPeerIDs.removeAll()
                 self.reloadReceiverPopup()
                 if AutoStartSettings.shared.autoConnectWiFiReceiver {
                     self.startWiFiReconnectTimer()
@@ -1382,13 +1378,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
             guard self.activeWiFiPeer == nil, !self.session.isRunning else {
                 return
             }
-            if self.wifiPeers.isEmpty {
-                if Date().timeIntervalSince(self.lastWiFiBrowserRestartTime) >= 8.0 {
-                    self.lastWiFiBrowserRestartTime = Date()
-                    self.wifiBrowser.start()
-                }
-            } else {
-                self.presentWiFiPeerDiscoveryAlertIfNeeded()
+            if self.wifiPeers.isEmpty && Date().timeIntervalSince(self.lastWiFiBrowserRestartTime) >= 8.0 {
+                self.lastWiFiBrowserRestartTime = Date()
+                self.wifiBrowser.start()
             }
         }
     }
@@ -1398,72 +1390,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
         wifiDiscoveryTimer = nil
     }
 
-    private func presentWiFiPeerDiscoveryAlertIfNeeded() {
+    private func presentWiFiPeerSearchModal() {
         guard appMode == .receiver,
-              activeWiFiPeer == nil,
-              !session.isRunning,
-              !isWiFiPeerAlertPresented,
-              !wifiPeers.isEmpty else {
+              wifiPeerSearchController == nil else {
             return
         }
 
-        let currentPeerIDs = Set(wifiPeers.map(\.id))
-        guard !currentPeerIDs.isSubset(of: dismissedWiFiPromptPeerIDs) else {
+        let controller = WiFiPeerSearchWindowController()
+        controller.onStartSearch = { [weak self] in
+            guard let self else { return }
+            self.lastWiFiBrowserRestartTime = Date()
+            self.wifiBrowser.start()
+            self.startWiFiDiscoveryTimer()
+            if !self.wifiPeers.isEmpty {
+                controller.updatePeers(self.wifiPeers)
+            }
+        }
+        controller.onSelectPeer = { [weak self] peer in
+            guard let self else { return }
+            self.dismissWiFiPeerSearchModal()
+            self.connectToDiscoveredWiFiPeer(peer)
+        }
+        controller.onClose = { [weak self] in
+            self?.dismissWiFiPeerSearchModal()
+        }
+
+        guard let sheetWindow = controller.window else { return }
+        wifiPeerSearchController = controller
+        window.beginSheet(sheetWindow, completionHandler: nil)
+    }
+
+    private func dismissWiFiPeerSearchModal() {
+        guard let controller = wifiPeerSearchController,
+              let sheetWindow = controller.window else {
             return
         }
-
-        let peersSnapshot = wifiPeers
-        isWiFiPeerAlertPresented = true
-
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = "주변 Wi-Fi 송신 기기를 찾았어요"
-
-        if peersSnapshot.count <= 3 {
-            alert.informativeText = "연결할 송신 기기를 선택하면 바로 수신을 시작합니다."
-            for peer in peersSnapshot {
-                alert.addButton(withTitle: peer.displayTitle.replacingOccurrences(of: "[Wi-Fi] ", with: ""))
-            }
-            alert.addButton(withTitle: "나중에")
-
-            alert.beginSheetModal(for: window) { [weak self] response in
-                guard let self else { return }
-                self.isWiFiPeerAlertPresented = false
-                let buttonIndex = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-                if peersSnapshot.indices.contains(buttonIndex) {
-                    let chosen = peersSnapshot[buttonIndex]
-                    self.connectToDiscoveredWiFiPeer(chosen)
-                } else {
-                    self.dismissedWiFiPromptPeerIDs.formUnion(peersSnapshot.map(\.id))
-                }
-            }
-        } else {
-            alert.informativeText = "연결할 송신 기기를 목록에서 선택한 뒤 '연결'을 누르세요."
-            let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 320, height: 26), pullsDown: false)
-            for peer in peersSnapshot {
-                picker.addItem(withTitle: peer.displayTitle.replacingOccurrences(of: "[Wi-Fi] ", with: ""))
-            }
-            alert.accessoryView = picker
-            alert.addButton(withTitle: "연결")
-            alert.addButton(withTitle: "나중에")
-
-            alert.beginSheetModal(for: window) { [weak self] response in
-                guard let self else { return }
-                self.isWiFiPeerAlertPresented = false
-                if response == .alertFirstButtonReturn {
-                    let idx = picker.indexOfSelectedItem
-                    if peersSnapshot.indices.contains(idx) {
-                        self.connectToDiscoveredWiFiPeer(peersSnapshot[idx])
-                    }
-                } else {
-                    self.dismissedWiFiPromptPeerIDs.formUnion(peersSnapshot.map(\.id))
-                }
-            }
-        }
+        wifiPeerSearchController = nil
+        window.endSheet(sheetWindow)
     }
 
     private func connectToDiscoveredWiFiPeer(_ peer: WiFiCastPeer) {
-        dismissedWiFiPromptPeerIDs.removeAll()
         isWiFiReconnecting = false
         stopWiFiReconnectTimer()
 

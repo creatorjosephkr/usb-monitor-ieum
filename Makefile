@@ -1,6 +1,6 @@
 APP_NAME := ieum
 DISPLAY_NAME := 이음
-VERSION := 1.7.0
+VERSION := 1.7.1
 AUTO_SIGN_IDENTITY := $(shell security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1)
 SIGN_IDENTITY ?= $(if $(AUTO_SIGN_IDENTITY),$(AUTO_SIGN_IDENTITY),-)
 ENTITLEMENTS := entitlements.plist
