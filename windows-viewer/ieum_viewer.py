@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import collections
+import concurrent.futures
+import ctypes
+import ipaddress
 import socket
 import sys
 import threading
@@ -15,7 +18,7 @@ from typing import Dict, Optional
 import av
 import numpy as np
 from PySide6.QtCore import Qt, QObject, Signal
-from PySide6.QtGui import QAction, QImage, QKeySequence, QPixmap
+from PySide6.QtGui import QAction, QIcon, QImage, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -47,7 +50,22 @@ from ieum_protocol import (
     encode_packet,
     parameter_sets_to_annexb,
 )
-from ieum_sender import SENDER_PRESETS, IeumSenderServer, list_monitors
+from ieum_sender import SENDER_PRESETS, IeumSenderServer, get_local_ipv4, list_monitors
+
+
+def resource_path(filename: str) -> Path:
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    return base / filename
+
+
+def load_app_icon() -> QIcon:
+    for name in ("icon.ico", "icon.png"):
+        path = resource_path(name)
+        if path.exists():
+            icon = QIcon(str(path))
+            if not icon.isNull():
+                return icon
+    return QIcon()
 
 try:
     import sounddevice as sd
@@ -167,6 +185,7 @@ class ReceiverSignals(QObject):
     peers_updated = Signal(list)
     sender_state_changed = Signal(bool, str)
     sender_clients_changed = Signal(int)
+    lan_search_finished = Signal(int)
 
 
 class BonjourScanner:
@@ -207,6 +226,52 @@ class BonjourScanner:
             self._zeroconf = None
         with self._lock:
             self._peers.clear()
+
+    def restart(self) -> None:
+        self.stop()
+        self.start()
+
+    def scan_lan_async(self, port: int = DEFAULT_PORT) -> None:
+        """Probe the local /24 subnet for IEUM TCP listeners as a fallback to Bonjour."""
+        def _worker() -> None:
+            local_ip = get_local_ipv4()
+            found = 0
+            if local_ip:
+                try:
+                    network = ipaddress.IPv4Network(f"{local_ip}/24", strict=False)
+                    candidates = [str(ip) for ip in network.hosts() if str(ip) != local_ip]
+
+                    def _probe(ip: str) -> Optional[str]:
+                        try:
+                            with socket.create_connection((ip, port), timeout=0.35):
+                                return ip
+                        except Exception:
+                            return None
+
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=64) as pool:
+                        for ip in pool.map(_probe, candidates):
+                            if not ip:
+                                continue
+                            key = f"lan:{ip}:{port}"
+                            entry = PeerEntry(
+                                service_name=key,
+                                display_name=f"IEUM 기기 ({ip})",
+                                host=ip,
+                                port=port,
+                            )
+                            with self._lock:
+                                if not any(p.host == ip and p.port == port for p in self._peers.values()):
+                                    self._peers[key] = entry
+                                    found += 1
+                                    snapshot = list(self._peers.values())
+                                    self._signals.peers_updated.emit(snapshot)
+                except Exception:
+                    pass
+            with self._lock:
+                total = len(self._peers)
+            self._signals.lan_search_finished.emit(total)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _add_or_update(self, name: str, info: Optional[ServiceInfo]) -> None:
         if info is None:
@@ -487,6 +552,9 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("이음 (ieum) Windows")
+        icon = load_app_icon()
+        if not icon.isNull():
+            self.setWindowIcon(icon)
         self.resize(1280, 760)
         self.setStyleSheet(
             """
@@ -541,6 +609,10 @@ class MainWindow(QMainWindow):
         self._connect_btn.setObjectName("primary")
         self._connect_btn.clicked.connect(self._toggle_connection)
         bar.addWidget(self._connect_btn)
+
+        self._search_btn = QPushButton("주변 기기 검색")
+        self._search_btn.clicked.connect(self._start_peer_search)
+        bar.addWidget(self._search_btn)
 
         self._fit_btn = QPushButton("Fit")
         self._fit_btn.clicked.connect(self._toggle_fill_mode)
@@ -670,6 +742,22 @@ class MainWindow(QMainWindow):
         self._signals.sender_clients_changed.connect(
             lambda count: self._sender_clients_label.setText(f"연결된 수신 기기: {count}대")
         )
+        self._signals.lan_search_finished.connect(self._on_lan_search_finished)
+
+    def _start_peer_search(self) -> None:
+        self._search_btn.setEnabled(False)
+        self._search_btn.setText("검색 중...")
+        self._status_label.setText("주변 Mac 송신 기기 검색 중... (Bonjour + LAN)")
+        self._scanner.restart()
+        self._scanner.scan_lan_async(DEFAULT_PORT)
+
+    def _on_lan_search_finished(self, total: int) -> None:
+        self._search_btn.setEnabled(True)
+        self._search_btn.setText("주변 기기 검색")
+        if total > 0:
+            self._status_label.setText(f"검색 완료: {total}대의 기기를 찾았습니다. 목록에서 더블클릭해 연결하세요.")
+        else:
+            self._status_label.setText("검색 완료: 찾은 기기가 없습니다. Mac 송신 모드 실행 여부와 같은 Wi-Fi를 확인하세요.")
 
     def _toggle_sender(self) -> None:
         if self._sender.is_running:
@@ -783,7 +871,15 @@ class MainWindow(QMainWindow):
 
 
 def main() -> int:
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("creatorjosephkr.ieum.viewer")
+        except Exception:
+            pass
     app = QApplication(sys.argv)
+    icon = load_app_icon()
+    if not icon.isNull():
+        app.setWindowIcon(icon)
     window = MainWindow()
     window.show()
     return app.exec()

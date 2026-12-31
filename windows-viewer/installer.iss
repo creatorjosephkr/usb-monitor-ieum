@@ -13,6 +13,8 @@ DefaultDirName={autopf}\ieum
 DefaultGroupName=이음 (ieum)
 OutputDir=dist
 OutputBaseFilename=ieum-windows-setup-v{#MyAppVersion}
+SetupIconFile=icon.ico
+UninstallDisplayIcon={app}\ieum-viewer.exe
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
@@ -30,8 +32,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "dist\ieum-viewer.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\이음 (ieum)"; Filename: "{app}\ieum-viewer.exe"
-Name: "{autodesktop}\이음 (ieum)"; Filename: "{app}\ieum-viewer.exe"; Tasks: desktopicon
+Name: "{group}\이음 (ieum)"; Filename: "{app}\ieum-viewer.exe"; IconFilename: "{app}\ieum-viewer.exe"
+Name: "{autodesktop}\이음 (ieum)"; Filename: "{app}\ieum-viewer.exe"; IconFilename: "{app}\ieum-viewer.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\ieum-viewer.exe"; Description: "{cm:LaunchProgram,이음 (ieum)}"; Flags: nowait postinstall skipifsilent
