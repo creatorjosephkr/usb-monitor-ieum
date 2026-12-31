@@ -614,10 +614,10 @@ class IeumReceiverWorker:
                             continue
 
                         for frame in frames:
-                            rgb = frame.to_ndarray(format="rgb24")
+                            rgb = np.ascontiguousarray(frame.to_ndarray(format="rgb24"))
                             h, w, _ = rgb.shape
                             last_width, last_height = w, h
-                            image = QImage(rgb.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
+                            image = QImage(rgb.data, w, h, int(rgb.strides[0]), QImage.Format.Format_RGB888).copy()
                             self._signals.frame_ready.emit(image)
                             frame_count += 1
 
