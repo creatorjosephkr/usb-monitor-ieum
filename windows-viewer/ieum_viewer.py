@@ -18,8 +18,8 @@ from typing import Dict, Optional
 
 import av
 import numpy as np
-from PySide6.QtCore import Qt, QObject, QRectF, Signal
-from PySide6.QtGui import QAction, QColor, QIcon, QImage, QKeySequence, QPainter, QPixmap
+from PySide6.QtCore import QEasingCurve, Qt, QObject, QPropertyAnimation, QRectF, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QCursor, QIcon, QImage, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -977,9 +977,16 @@ class MainWindow(QMainWindow):
         self._fill_mode = False
         self._cached_peers: list[PeerEntry] = []
         self._search_dialog: Optional[PeerSearchDialog] = None
+        self._menu_bar_height = 38
+        self._footer_height = 24
+        self._top_bar_visible = True
+        self._bottom_bar_visible = True
+        self._top_hide_deadline = 0.0
+        self._bottom_hide_deadline = 0.0
 
         self._build_menu()
         self._build_pages()
+        self._setup_fullscreen_animations()
         self._wire_signals()
         self._scanner.start()
         self._switch_page(0)
@@ -1173,21 +1180,140 @@ class MainWindow(QMainWindow):
         content = QVBoxLayout(page)
         content.setContentsMargins(6, 4, 6, 4)
         content.setSpacing(4)
+        self._receiver_content_layout = content
 
         self._video_label = VideoLabel()
         self._video_label.double_clicked.connect(self._toggle_fullscreen)
         content.addWidget(self._video_label, 1)
 
-        footer = QHBoxLayout()
-        footer.setContentsMargins(4, 0, 4, 0)
+        self._footer_widget = QWidget()
+        footer = QHBoxLayout(self._footer_widget)
+        footer.setContentsMargins(4, 2, 4, 2)
         self._status_label = QLabel("대기 중")
         self._status_label.setObjectName("muted")
         self._stats_label = QLabel("")
         self._stats_label.setObjectName("muted")
         footer.addWidget(self._status_label, 1)
         footer.addWidget(self._stats_label)
-        content.addLayout(footer)
+        content.addWidget(self._footer_widget)
         return page
+
+    def _setup_fullscreen_animations(self) -> None:
+        self._top_anim = QPropertyAnimation(self.menuBar(), b"maximumHeight", self)
+        self._top_anim.setDuration(220)
+        self._top_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._top_anim.finished.connect(self._on_top_anim_finished)
+
+        self._bottom_anim = QPropertyAnimation(self._footer_widget, b"maximumHeight", self)
+        self._bottom_anim.setDuration(220)
+        self._bottom_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._bottom_anim.finished.connect(self._on_bottom_anim_finished)
+
+        self._edge_timer = QTimer(self)
+        self._edge_timer.setInterval(60)
+        self._edge_timer.timeout.connect(self._poll_fullscreen_edges)
+
+    def _animate_top_bar(self, show: bool) -> None:
+        if show == self._top_bar_visible:
+            return
+        self._top_bar_visible = show
+        bar = self.menuBar()
+        self._top_anim.stop()
+        if show:
+            bar.setVisible(True)
+            self._top_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self._top_anim.setStartValue(max(0, bar.height()))
+            self._top_anim.setEndValue(self._menu_bar_height)
+        else:
+            self._menu_bar_height = max(28, bar.sizeHint().height(), bar.height())
+            self._top_anim.setEasingCurve(QEasingCurve.Type.InCubic)
+            self._top_anim.setStartValue(bar.height())
+            self._top_anim.setEndValue(0)
+        self._top_anim.start()
+
+    def _on_top_anim_finished(self) -> None:
+        if not self._top_bar_visible and self.isFullScreen():
+            self.menuBar().setMaximumHeight(0)
+        elif not self.isFullScreen():
+            self.menuBar().setMaximumHeight(16_777_215)
+
+    def _animate_bottom_bar(self, show: bool) -> None:
+        if show == self._bottom_bar_visible:
+            return
+        self._bottom_bar_visible = show
+        footer = self._footer_widget
+        self._bottom_anim.stop()
+        if show:
+            footer.setVisible(True)
+            self._bottom_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self._bottom_anim.setStartValue(max(0, footer.height()))
+            self._bottom_anim.setEndValue(self._footer_height)
+        else:
+            self._footer_height = max(20, footer.sizeHint().height(), footer.height())
+            self._bottom_anim.setEasingCurve(QEasingCurve.Type.InCubic)
+            self._bottom_anim.setStartValue(footer.height())
+            self._bottom_anim.setEndValue(0)
+        self._bottom_anim.start()
+
+    def _on_bottom_anim_finished(self) -> None:
+        if not self._bottom_bar_visible and self.isFullScreen():
+            self._footer_widget.setMaximumHeight(0)
+        elif not self.isFullScreen():
+            self._footer_widget.setMaximumHeight(16_777_215)
+
+    def _poll_fullscreen_edges(self) -> None:
+        if not self.isFullScreen():
+            self._edge_timer.stop()
+            return
+        pos = self.mapFromGlobal(QCursor.pos())
+        now = time.monotonic()
+        h = self.height()
+
+        # Top edge reveal / hide
+        if pos.y() <= 14 or (self._top_bar_visible and pos.y() <= self._menu_bar_height + 24):
+            self._top_hide_deadline = now + 0.45
+            self._animate_top_bar(True)
+        elif self._top_bar_visible and now >= self._top_hide_deadline:
+            self._animate_top_bar(False)
+
+        # Bottom edge reveal / hide
+        if pos.y() >= h - 14 or (self._bottom_bar_visible and pos.y() >= h - (self._footer_height + 24)):
+            self._bottom_hide_deadline = now + 0.45
+            self._animate_bottom_bar(True)
+        elif self._bottom_bar_visible and now >= self._bottom_hide_deadline:
+            self._animate_bottom_bar(False)
+
+    def _enter_fullscreen_ui(self) -> None:
+        self._menu_bar_height = max(28, self.menuBar().sizeHint().height(), self.menuBar().height())
+        self._footer_height = max(20, self._footer_widget.sizeHint().height(), self._footer_widget.height())
+        self._receiver_content_layout.setContentsMargins(0, 0, 0, 0)
+        self._receiver_content_layout.setSpacing(0)
+        self._top_hide_deadline = 0.0
+        self._bottom_hide_deadline = 0.0
+        self._animate_top_bar(False)
+        self._animate_bottom_bar(False)
+        self._edge_timer.start()
+
+    def _exit_fullscreen_ui(self) -> None:
+        self._edge_timer.stop()
+        self._receiver_content_layout.setContentsMargins(6, 4, 6, 4)
+        self._receiver_content_layout.setSpacing(4)
+        self._top_anim.stop()
+        self._bottom_anim.stop()
+        self._top_bar_visible = True
+        self._bottom_bar_visible = True
+        self.menuBar().setMaximumHeight(16_777_215)
+        self.menuBar().setVisible(True)
+        self._footer_widget.setMaximumHeight(16_777_215)
+        self._footer_widget.setVisible(True)
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == event.Type.WindowStateChange:
+            if self.isFullScreen():
+                self._enter_fullscreen_ui()
+            else:
+                self._exit_fullscreen_ui()
 
     def _build_sender_page(self) -> QWidget:
         page = QWidget()
