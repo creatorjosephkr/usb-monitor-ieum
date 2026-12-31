@@ -49,14 +49,16 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
-      - name: Build portable EXE with PyInstaller
+      - name: Build EXE with PyInstaller
         working-directory: windows-viewer
         run: |
+          $iconPath = (Resolve-Path "icon.ico").Path
+          $pngPath = (Resolve-Path "icon.png").Path
           pyinstaller --noconfirm --onefile --windowed `
             --name "ieum-viewer" `
-            --icon "icon.ico" `
-            --add-data "icon.ico;." `
-            --add-data "icon.png;." `
+            --icon "$iconPath" `
+            --add-data "$iconPath;." `
+            --add-data "$pngPath;." `
             --collect-all av `
             ieum_viewer.py
 
@@ -69,21 +71,17 @@ jobs:
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" `
             /DMyAppVersion=${{ steps.ver.outputs.version }} `
             installer.iss
-          Copy-Item "dist\ieum-viewer.exe" "dist\ieum-viewer-${{ steps.ver.outputs.tag }}.exe"
 
-      - name: Upload workflow artifacts
+      - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ieum-windows-${{ steps.ver.outputs.tag }}
-          path: |
-            windows-viewer/dist/ieum-viewer-${{ steps.ver.outputs.tag }}.exe
-            windows-viewer/dist/ieum-windows-setup-v${{ steps.ver.outputs.version }}.exe
+          name: ieum-v${{ steps.ver.outputs.version }}-windows-setup
+          path: windows-viewer/dist/ieum-v${{ steps.ver.outputs.version }}-windows-setup.exe
 
-      - name: Upload assets to GitHub Release
+      - name: Upload installer to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release upload "${{ steps.ver.outputs.tag }}" `
-            "windows-viewer/dist/ieum-viewer-${{ steps.ver.outputs.tag }}.exe" `
-            "windows-viewer/dist/ieum-windows-setup-v${{ steps.ver.outputs.version }}.exe" `
+            "windows-viewer/dist/ieum-v${{ steps.ver.outputs.version }}-windows-setup.exe" `
             --clobber

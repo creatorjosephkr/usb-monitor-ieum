@@ -50,7 +50,7 @@
 
 #### Windows (`windows-viewer/`)
 
-1. 저장소의 `windows-viewer/` 폴더(또는 릴리즈에 첨부된 `ieum-windows-viewer-v1.8.0.zip`)를 준비합니다.
+1. [GitHub Releases](https://github.com/creatorjosephkr/usb-monitor-ieum/releases/latest)에서 `ieum-v1.8.0-windows-setup.exe`를 다운로드해 설치합니다.
 2. `run.bat`을 더블클릭하면 가상환경 생성·패키지 설치 후 앱이 실행됩니다.
 3. **수신 모드 (Mac → Windows)** 또는 **송신 모드 (Windows → Mac)** 탭을 선택해 사용합니다.
    - 단일 `.exe` 빌드가 필요하면 `build_exe.bat`을 실행합니다.
@@ -105,7 +105,7 @@ It also supports real-time screen and audio streaming over your local Wi-Fi netw
 
 #### Windows (`windows-viewer/`)
 
-1. Download the `windows-viewer/` folder (or `ieum-windows-viewer-v1.8.0.zip` from Releases).
+1. Download and install `ieum-v1.8.0-windows-setup.exe` from [GitHub Releases](https://github.com/creatorjosephkr/usb-monitor-ieum/releases/latest).
 2. Double-click `run.bat` to create a virtual environment, install dependencies, and launch the app.
 3. Choose **Receive Mode (Mac → Windows)** or **Send Mode (Windows → Mac)** from the top tabs.
    - To build a standalone `.exe`, run `build_exe.bat`.
