@@ -396,6 +396,34 @@ class IeumSenderServer:
                 count = len(self._clients)
             self._on_clients(count)
 
+    @staticmethod
+    def _create_h264_encoder(width: int, height: int, preset: SenderPreset):
+        """Try hardware H.264 encoders (NVENC/QSV/AMF) first, falling back to libx264."""
+        candidates = [
+            ("h264_nvenc", {"preset": "p1", "tune": "ull", "zerolatency": "1"}),
+            ("h264_qsv", {"preset": "veryfast", "low_power": "1"}),
+            ("h264_amf", {"usage": "ultralowlatency", "quality": "speed"}),
+            ("libx264", {"preset": "ultrafast", "tune": "zerolatency", "repeat-headers": "1"}),
+        ]
+        last_err: Optional[Exception] = None
+        for codec_name, opts in candidates:
+            try:
+                enc = av.CodecContext.create(codec_name, "w")
+                enc.width = width
+                enc.height = height
+                enc.pix_fmt = "yuv420p"
+                enc.time_base = av.Rational(1, preset.fps)
+                enc.bit_rate = preset.bitrate_bps
+                enc.gop_size = preset.fps * 2
+                enc.max_b_frames = 0
+                enc.options = opts
+                enc.open()
+                return enc, codec_name
+            except Exception as exc:
+                last_err = exc
+                continue
+        raise RuntimeError(f"H.264 인코더 초기화 실패: {last_err}")
+
     def _capture_loop(
         self,
         monitor_index: int,
@@ -405,20 +433,7 @@ class IeumSenderServer:
         stop_event: threading.Event,
     ) -> None:
         try:
-            encoder = av.CodecContext.create("libx264", "w")
-            encoder.width = width
-            encoder.height = height
-            encoder.pix_fmt = "yuv420p"
-            encoder.time_base = av.Rational(1, preset.fps)
-            encoder.bit_rate = preset.bitrate_bps
-            encoder.gop_size = preset.fps * 2
-            encoder.max_b_frames = 0
-            encoder.options = {
-                "preset": "ultrafast",
-                "tune": "zerolatency",
-                "repeat-headers": "1",
-            }
-            encoder.open()
+            encoder, encoder_name = self._create_h264_encoder(width, height, preset)
         except Exception as exc:
             self._on_state(False, f"H.264 인코더 초기화 실패: {exc}")
             return

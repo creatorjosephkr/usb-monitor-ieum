@@ -18,8 +18,8 @@ from typing import Dict, Optional
 
 import av
 import numpy as np
-from PySide6.QtCore import Qt, QObject, Signal
-from PySide6.QtGui import QAction, QIcon, QImage, QKeySequence, QPixmap
+from PySide6.QtCore import Qt, QObject, QRectF, Signal
+from PySide6.QtGui import QAction, QColor, QIcon, QImage, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -310,6 +310,12 @@ class AudioPlayer:
 
 
 try:
+    from PySide6.QtOpenGLWidgets import QOpenGLWidget
+    _VIDEO_BASE = QOpenGLWidget
+except Exception:  # pragma: no cover
+    _VIDEO_BASE = QWidget
+
+try:
     import sounddevice as sd
 except Exception:  # pragma: no cover
     sd = None
@@ -486,6 +492,47 @@ class IeumReceiverWorker:
         self._sock: Optional[socket.socket] = None
         self._sock_lock = threading.Lock()
         self._last_kf_request = 0.0
+        self._pending_lock = threading.Lock()
+        self._pending_image: Optional[QImage] = None
+        self._emit_scheduled = False
+
+    def _publish_frame(self, image: QImage) -> None:
+        """Keep only the newest frame so the UI thread never lags behind a queue."""
+        with self._pending_lock:
+            self._pending_image = image
+            should_emit = not self._emit_scheduled
+            self._emit_scheduled = True
+        if should_emit:
+            self._signals.frame_ready.emit(image)
+
+    def consume_latest_frame(self, fallback: QImage) -> QImage:
+        with self._pending_lock:
+            img = self._pending_image
+            self._pending_image = None
+            self._emit_scheduled = False
+        return img if img is not None else fallback
+
+    @staticmethod
+    def _create_h264_decoder(force_cpu: bool = False):
+        """Try modern GPU hardware H.264 decoders first, falling back to low-delay CPU."""
+        low_delay_flag = getattr(getattr(av.codec.context, "Flags", None), "LOW_DELAY", 0x00080000)
+        candidates = ["h264"] if force_cpu else ["h264_cuvid", "h264_qsv", "h264_amf", "h264"]
+        last_err: Optional[Exception] = None
+        for name in candidates:
+            try:
+                ctx = av.CodecContext.create(name, "r")
+                ctx.flags |= low_delay_flag
+                if name == "h264":
+                    ctx.thread_type = "AUTO"
+                    ctx.options = {"flags2": "fast"}
+                else:
+                    ctx.thread_type = "SLICE"
+                ctx.open()
+                return ctx, name
+            except Exception as exc:
+                last_err = exc
+                continue
+        raise RuntimeError(f"H.264 디코더 초기화 실패: {last_err}")
 
     def connect(self, host: str, port: int) -> None:
         self.disconnect()
@@ -533,6 +580,9 @@ class IeumReceiverWorker:
         self._signals.status_changed.emit(f"{host}:{port} 연결 중...")
         sock: Optional[socket.socket] = None
         decoder = None
+        decoder_name = "h264"
+        using_hw_decoder = False
+        hw_decode_errors = 0
         parameter_sets_annexb = b""
         awaiting_keyframe = True
         frame_count = 0
@@ -543,6 +593,10 @@ class IeumReceiverWorker:
         try:
             sock = socket.create_connection((host, port), timeout=5.0)
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
+            except Exception:
+                pass
             sock.settimeout(1.0)
             with self._sock_lock:
                 if stop_event.is_set():
@@ -583,13 +637,9 @@ class IeumReceiverWorker:
                         if decoded is not None:
                             sps, pps = decoded
                             parameter_sets_annexb = parameter_sets_to_annexb(sps, pps)
-                            decoder = av.CodecContext.create("h264", "r")
-                            decoder.thread_type = "SLICE"
-                            decoder.flags |= getattr(
-                                getattr(av.codec.context, "Flags", None),
-                                "LOW_DELAY",
-                                0x00080000,
-                            )
+                            decoder, decoder_name = self._create_h264_decoder(force_cpu=False)
+                            using_hw_decoder = decoder_name != "h264"
+                            hw_decode_errors = 0
                             awaiting_keyframe = True
 
                     elif header.packet_type == PacketType.VIDEO_FRAME:
@@ -609,24 +659,35 @@ class IeumReceiverWorker:
                         try:
                             packet = av.Packet(data)
                             frames = decoder.decode(packet)
+                            hw_decode_errors = 0
                         except Exception:
+                            if using_hw_decoder:
+                                hw_decode_errors += 1
+                                if hw_decode_errors >= 3:
+                                    decoder, decoder_name = self._create_h264_decoder(force_cpu=True)
+                                    using_hw_decoder = False
                             awaiting_keyframe = True
                             self._request_keyframe(sock)
                             continue
 
-                        for frame in frames:
-                            rgb = np.ascontiguousarray(frame.to_ndarray(format="rgb24"))
+                        if frames:
+                            # Only convert & publish the latest decoded frame in this batch
+                            latest = frames[-1]
+                            rgb = np.ascontiguousarray(latest.to_ndarray(format="rgb24"))
                             h, w, _ = rgb.shape
                             last_width, last_height = w, h
                             image = QImage(rgb.data, w, h, int(rgb.strides[0]), QImage.Format.Format_RGB888).copy()
-                            self._signals.frame_ready.emit(image)
-                            frame_count += 1
+                            self._publish_frame(image)
+                            frame_count += len(frames)
 
                         now = time.monotonic()
                         elapsed = now - last_stats_time
                         if elapsed >= 1.0 and last_width > 0:
                             fps = frame_count / elapsed
-                            self._signals.stats_updated.emit(f"{last_width}×{last_height} · {fps:.1f} fps")
+                            mode_tag = "GPU" if using_hw_decoder else "CPU"
+                            self._signals.stats_updated.emit(
+                                f"{last_width}×{last_height} · {fps:.1f} fps · {decoder_name} ({mode_tag})"
+                            )
                             frame_count = 0
                             last_stats_time = now
 
@@ -651,53 +712,58 @@ class IeumReceiverWorker:
                     pass
 
 
-class VideoLabel(QLabel):
+class VideoLabel(_VIDEO_BASE):
+    """GPU-friendly video surface using QOpenGLWidget when available (with QWidget fallback)."""
+
     double_clicked = Signal()
 
     def __init__(self) -> None:
-        super().__init__("상단의 [주변 기기 검색]을 눌러 Mac 송신 기기를 선택하거나 IP를 입력하세요.")
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        super().__init__()
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        self.setStyleSheet("background-color: #0a0a0c; color: #8e8e93; font-size: 14px;")
         self._current_image: Optional[QImage] = None
+        self._placeholder = "상단의 [주변 기기 검색]을 눌러 Mac 송신 기기를 선택하거나 IP를 입력하세요."
         self._fill_mode = False
 
     def set_fill_mode(self, fill: bool) -> None:
         self._fill_mode = fill
-        self._render()
+        self.update()
 
     def update_frame(self, image: QImage) -> None:
         self._current_image = image
-        self._render()
+        self.update()
 
     def clear_frame(self, message: str = "연결 대기 중...") -> None:
         self._current_image = None
-        self.clear()
-        self.setText(message)
+        self._placeholder = message
+        self.update()
 
     def current_image(self) -> Optional[QImage]:
         return self._current_image
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self._render()
 
     def mouseDoubleClickEvent(self, event) -> None:
         self.double_clicked.emit()
         super().mouseDoubleClickEvent(event)
 
-    def _render(self) -> None:
-        if self._current_image is None:
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("#0a0a0c"))
+        if self._current_image is None or self._current_image.isNull():
+            painter.setPen(QColor("#8e8e93"))
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self._placeholder)
+            painter.end()
             return
-        mode = (
-            Qt.AspectRatioMode.KeepAspectRatioByExpanding
-            if self._fill_mode
-            else Qt.AspectRatioMode.KeepAspectRatio
-        )
-        pixmap = QPixmap.fromImage(self._current_image).scaled(
-            self.size(), mode, Qt.TransformationMode.SmoothTransformation
-        )
-        self.setPixmap(pixmap)
+
+        vw, vh = float(self.width()), float(self.height())
+        iw, ih = float(self._current_image.width()), float(self._current_image.height())
+        if vw <= 0 or vh <= 0 or iw <= 0 or ih <= 0:
+            painter.end()
+            return
+
+        scale = max(vw / iw, vh / ih) if self._fill_mode else min(vw / iw, vh / ih)
+        dw, dh = iw * scale, ih * scale
+        dx, dy = (vw - dw) / 2.0, (vh - dh) / 2.0
+        painter.drawImage(QRectF(dx, dy, dw, dh), self._current_image)
+        painter.end()
 
 
 class PeerSearchDialog(QDialog):
@@ -1178,7 +1244,9 @@ class MainWindow(QMainWindow):
     def _wire_signals(self) -> None:
         self._signals.status_changed.connect(self._status_label.setText)
         self._signals.stats_updated.connect(self._stats_label.setText)
-        self._signals.frame_ready.connect(self._video_label.update_frame)
+        self._signals.frame_ready.connect(
+            lambda img: self._video_label.update_frame(self._worker.consume_latest_frame(img))
+        )
         self._signals.metadata_received.connect(self._on_metadata)
         self._signals.disconnected.connect(self._on_disconnected)
         self._signals.peers_updated.connect(self._on_peers_updated)

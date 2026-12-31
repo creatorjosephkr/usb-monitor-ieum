@@ -259,11 +259,14 @@ final class WiFiCastReceiver {
             decompressionOutputCallback: Self.decompressionOutputCallback,
             decompressionOutputRefCon: Unmanaged.passUnretained(self).toOpaque()
         )
+        let decoderSpecification: [CFString: Any] = [
+            kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: kCFBooleanTrue as Any
+        ]
         var newSession: VTDecompressionSession?
         let sessionStatus = VTDecompressionSessionCreate(
             allocator: kCFAllocatorDefault,
             formatDescription: createdFormatDesc,
-            decoderSpecification: nil,
+            decoderSpecification: decoderSpecification as CFDictionary,
             imageBufferAttributes: destinationAttributes as CFDictionary,
             outputCallback: &callbackRecord,
             decompressionSessionOut: &newSession

@@ -33,13 +33,16 @@ final class WiFiVideoEncoder {
         let evenWidth = max(2, width & ~1)
         let evenHeight = max(2, height & ~1)
 
+        let encoderSpecification: [CFString: Any] = [
+            kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: kCFBooleanTrue as Any
+        ]
         var newSession: VTCompressionSession?
         let status = VTCompressionSessionCreate(
             allocator: kCFAllocatorDefault,
             width: evenWidth,
             height: evenHeight,
             codecType: kCMVideoCodecType_H264,
-            encoderSpecification: nil,
+            encoderSpecification: encoderSpecification as CFDictionary,
             imageBufferAttributes: nil,
             compressedDataAllocator: nil,
             outputCallback: Self.compressionOutputCallback,
