@@ -568,10 +568,29 @@ final class WiFiCastSender: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private func startStatsTimer() {
         stopStatsTimer()
+        var tickCount = 0
         let timer = DispatchSource.makeTimerSource(queue: networkQueue)
         timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
         timer.setEventHandler { [weak self] in
             guard let self, self.isRunning else { return }
+            tickCount += 1
+
+            let now = CFAbsoluteTimeGetCurrent()
+            let shouldPing = (tickCount % 3 == 0)
+            let pingPacket = shouldPing ? WiFiCastPacketHeader.encodePacket(type: .ping, timestampUs: Int64(now * 1_000_000)) : nil
+
+            self.clientsLock.lock()
+            let activeClients = Array(self.clients.values)
+            let clientCount = activeClients.count
+            self.clientsLock.unlock()
+
+            for client in activeClients {
+                if client.isTimedOut(now: now, timeout: 12.0) {
+                    client.cancel()
+                } else if let pingPacket {
+                    client.sendControlPacket(pingPacket)
+                }
+            }
 
             self.statsLock.lock()
             let frames = self.frameCounter
@@ -579,10 +598,6 @@ final class WiFiCastSender: NSObject, SCStreamOutput, SCStreamDelegate {
             self.frameCounter = 0
             self.byteCounter = 0
             self.statsLock.unlock()
-
-            self.clientsLock.lock()
-            let clientCount = self.clients.count
-            self.clientsLock.unlock()
 
             let stats = WiFiSenderStats(
                 connectedClients: clientCount,
@@ -743,6 +758,7 @@ private final class ClientSession {
     private var pendingVideoFrames = 0
     private var dropUntilNextKeyframe = false
     private var lastCongestionRequestTime: CFAbsoluteTime = 0
+    private var lastActivityTime: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
     private var readBuffer = Data()
 
     init(connection: NWConnection) {
@@ -756,6 +772,7 @@ private final class ClientSession {
             case .ready:
                 self.stateLock.lock()
                 self.isReady = true
+                self.lastActivityTime = CFAbsoluteTimeGetCurrent()
                 self.stateLock.unlock()
                 self.onReady?()
                 self.receiveLoop()
@@ -833,6 +850,15 @@ private final class ClientSession {
         }
     }
 
+    func isTimedOut(now: CFAbsoluteTime, timeout: TimeInterval) -> Bool {
+        stateLock.lock()
+        let ready = isReady
+        let closed = isClosed
+        let elapsed = now - lastActivityTime
+        stateLock.unlock()
+        return ready && !closed && elapsed >= timeout
+    }
+
     func cancel() {
         close()
     }
@@ -875,12 +901,18 @@ private final class ClientSession {
     }
 
     private func handleControlPacket(type: WiFiCastPacketType, timestampUs: Int64, payload: Data) {
+        stateLock.lock()
+        lastActivityTime = CFAbsoluteTimeGetCurrent()
+        stateLock.unlock()
+
         switch type {
         case .keyframeRequest:
             onKeyframeRequested?()
         case .ping:
             let pong = WiFiCastPacketHeader.encodePacket(type: .pong, timestampUs: timestampUs)
             sendControlPacket(pong)
+        case .pong:
+            break
         case .inputEvent:
             // 2단계(키보드/마우스 원격 제어)용 예약 패킷
             break

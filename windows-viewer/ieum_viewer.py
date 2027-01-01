@@ -56,7 +56,7 @@ from ieum_protocol import (
 )
 from ieum_sender import SENDER_PRESETS, IeumSenderServer, get_local_ipv4, list_monitors
 
-APP_VERSION = "1.8.0"
+APP_VERSION = "1.8.1"
 BLOG_URL = "https://blog.naver.com/josephk1010"
 GITHUB_URL = "https://github.com/creatorjosephkr/usb-monitor-ieum"
 PAYPAL_URL = "https://www.paypal.com/paypalme/tech1010?locale.x=ko_KR&country.x=KR"
